@@ -1,0 +1,20 @@
+# 드론 파트(drone/) — 드론 쪽 파이썬만 둔다. 화면(Node · TS)은 visualization/viz-debugger 가 정본이라 그쪽 규칙을 따른다.
+
+# Office 임시 잠금 파일
+~$*
+
+*.log
+
+# Python 가상환경 · 바이트코드 · 시험 캐시 · 설치 메타데이터
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# 임무 기록 · SAR 패스 로그 — 판마다 남는 무거운 산출물
+mission-history/
+sar_logs/
+
+# 별도 전달된 실값 — 커밋하지 않는다 (팀 규칙 260921)
+**/env 정보 및 별도 전달 값*.txt

@@ -1,0 +1,56 @@
+# 저장소 공통 무시 규칙. 각 파트 폴더의 .gitignore 는 그 안에서 그대로 적용된다.
+
+# ── 비밀정보 — 공개 저장소이므로 절대 커밋 금지 ──
+.env
+.env.*
+.env.local
+!.env.example
+!**/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# ── 배포 런타임 산출물 ──
+deploy/backups/
+
+# ── 배포 현장 설정 — 업그레이드(git checkout <태그>)와 부딪치지 않게 추적하지 않는다. 예시(*.example)만 추적.
+#    docs/deployment/operations.md 「현장 설정」
+deploy/docker-compose.override.yml
+deploy/edge/docker-compose.override.yml
+deploy/site/**
+deploy/edge/site/**
+!deploy/site/**/
+!deploy/edge/site/**/
+!deploy/site/**/*.example
+!deploy/edge/site/**/*.example
+
+# ── Python / Node 공통 ──
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+node_modules/
+.vite/
+
+# ── OS / 에디터 ──
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+*.swp
+*.bak
+*.orig
+/.claude/worktrees/
+
+# 객체 탐지 스트림 서버의 실제 로봇·드론 주소 (camera360/server_stream_multi_source.py)
+hosts.local.json
+
+# 모델 가중치 — 저장소에 넣지 않는다 (라이선스가 코드와 다르고 크다). 받는 법은 THIRD_PARTY_NOTICES.md
+*.pt
+*.pth
+*.onnx
+*.engine
+*.trt
+*.ckpt
+*.safetensors

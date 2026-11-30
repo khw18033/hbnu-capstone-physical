@@ -1,0 +1,22 @@
+# camera360 — 촬영·전송·수신 쪽 최소 의존성 (노트북 · 수신 서버)
+#   python -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
+# 버전은 실제 운영 환경(venv_image_requirements.txt, pip freeze 전체 기록)에서 가져온 값이다.
+# 비전 추론(UniDepth · YOLO)은 requirements-vision.txt 를 따로 설치한다.
+
+# stream_to_server.py · preview_probe.py · e2p.py — 촬영 · 투영 · 업로드
+requests==2.34.2
+numpy==2.4.6
+opencv-python-headless==5.0.0.93
+py360convert==1.0.4
+pillow==12.3.0
+PyYAML==6.0.3
+
+# pano_receiver.py · server_stream_multi_source.py — 수신 서버
+fastapi==0.141.1
+uvicorn==0.52.4
+python-multipart==0.0.32
+orjson==3.12.0
+
+# relay_loop.py · anchor360_* · 데이터 스트림 — Redis Stream · MQTT
+redis==8.1.0
+paho-mqtt==2.1.0
