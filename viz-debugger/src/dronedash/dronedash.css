@@ -1,0 +1,254 @@
+/* src/dronedash/dronedash.css (261002 — 드론 상태판). 상태색은 style.css 의 것과 같다: 초록 좋음 · 주황 주의 · 빨강 나쁨.
+   색만으로 말하지 않는다 — 칩마다 ✓ ! ✕ ? 기호가 같이 붙는다. */
+.dash-zoom{gap:12px}
+.dash-head{display:flex;align-items:center;gap:12px}
+.dash-head h3{margin:0;font-size:17px}
+.dash-head select{padding:4px 8px;border:1px solid #cbd3de;border-radius:var(--radius-sm)}
+
+.dash-status{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 10px;border:1px solid #dde3ea;border-radius:var(--radius-md);background:#17202b}
+.dash-status--compact{background:transparent;border:0;padding:4px 0}
+.dash-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:12px;border:1px solid;white-space:nowrap;font-variant-numeric:tabular-nums}
+.dash-chip i{font-style:normal;font-weight:700}
+.dash-chip span{font-weight:400}
+.dash-chip--good{color:#125c33;background:#d8f0e2;border-color:#1f8a4d}
+.dash-chip--warn{color:#7a4a07;background:#fdf1d8;border-color:#d39b2a}
+.dash-chip--bad{color:#a33a3a;background:#fbe3e3;border-color:#e15a5a}
+.dash-chip--unknown{color:#6b7888;background:#fff;border-color:#cbd3dc;border-style:dashed}
+.dash-gps{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;background:#fff}
+.dash-gps small{font-size:12px;color:#26303c}
+.dash-status .rtcm-line{background:#fff}
+
+.dash-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.dash-panel{border:1px solid #dde3ea;border-radius:var(--radius-md);padding:10px 12px;background:#fff;min-width:0}
+.dash-panel--wide{grid-column:1/-1}
+.dash-panel h4{margin:0 0 8px;font-size:14px;color:#26303c}
+@media (max-width:900px){.dash-grid{grid-template-columns:1fr}}
+
+/* 자세계 · 나침반 */
+.dash-instruments{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.dash-att{margin:0;text-align:center}
+.dash-att svg{width:200px;height:200px}
+.dash-att figcaption{font-size:12px;color:#4a5666;font-variant-numeric:tabular-nums}
+.dash-att-sky{fill:#4a90d9}
+.dash-att-ground{fill:#8a5a2b}
+.dash-att-horizon{stroke:#fff;stroke-width:2}
+.dash-att-ladder{stroke:#fff;stroke-width:1.5}
+.dash-att-ladder-text{fill:#fff;font-size:10px}
+.dash-att-tick{stroke:#26303c;stroke-width:2}
+.dash-att-pointer{fill:#f2b705}
+.dash-att-aircraft{fill:none;stroke:#f2b705;stroke-width:4;stroke-linecap:round;stroke-linejoin:round}
+.dash-att-dot{fill:#f2b705}
+.dash-att-rim{fill:none;stroke:#26303c;stroke-width:3}
+.dash-cmp-face{fill:#f7f9fb;stroke:#26303c;stroke-width:3}
+.dash-cmp-card{font-size:16px;font-weight:700;fill:#26303c}
+.dash-cmp-card.is-n{fill:#c62f35}
+.dash-cmp-home{font-size:13px;font-weight:700;fill:#1f8a4d}
+.dash-cmp-needle{fill:#1768c5}
+.dash-cmp-value{font-size:20px;font-weight:700;fill:#26303c;font-variant-numeric:tabular-nums}
+
+/* 지도 */
+.dash-map{margin:0}
+.dash-map svg{width:100%;height:auto;border-radius:var(--radius-sm)}
+.dash-map-bg{fill:#eef2f6}
+.dash-map-grid{stroke:#dde3ea;stroke-width:1}
+.dash-map-track{fill:none;stroke:#1768c5;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.dash-map-sar{stroke:#1f8a4d;stroke-width:6;stroke-linecap:round;opacity:.75}
+.dash-map-sar.is-on{stroke:#c62f35}
+.dash-map-home{fill:#fff;stroke:#1f8a4d;stroke-width:2}
+.dash-map-home-text{font-size:11px;font-weight:700;fill:#1f8a4d}
+.dash-map-drone{fill:#f2b705;stroke:#17202b;stroke-width:1.5}
+.dash-map-north{fill:#26303c}
+.dash-map-scale{stroke:#26303c;stroke-width:2}
+.dash-map-text{font-size:12px;fill:#26303c}
+.dash-map-caption{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:6px;font-size:12px;color:#4a5666;font-variant-numeric:tabular-nums}
+
+/* 표 · 막대 */
+.dash-rows{display:grid;gap:1px;margin:0}
+.dash-row{display:flex;gap:10px;padding:4px 6px;border-bottom:1px solid #eef1f5;font-size:13px}
+.dash-row dt{min-width:110px;color:#6b7888}
+.dash-row dd{margin:0;color:#26303c;font-weight:600;font-variant-numeric:tabular-nums}
+.dash-v--good{color:#168f50!important}.dash-v--warn{color:#8a6410!important}.dash-v--bad{color:#c62f35!important}
+.dash-sensors{display:flex;flex-wrap:wrap;gap:5px}
+.dash-bars{display:grid;gap:6px;margin-top:6px}
+.dash-bar{display:grid;grid-template-columns:52px 1fr 52px;gap:8px;align-items:center;font-size:12px;font-variant-numeric:tabular-nums}
+.dash-bar b{text-align:right}
+.dash-bar-track{position:relative;height:10px;border-radius:5px;background:#eef1f5;overflow:hidden}
+.dash-bar-track em{position:absolute;top:0;bottom:0;width:1px;background:#8392a3}
+.dash-bar-fill{display:block;height:100%;border-radius:0 4px 4px 0}
+.dash-bar-fill--good{background:#1f8a4d}.dash-bar-fill--warn{background:#d39b2a}.dash-bar-fill--bad{background:#e15a5a}.dash-bar-fill--unknown{background:#cbd3dc}
+
+/* 메시지 콘솔 */
+.dash-console ol{list-style:none;margin:6px 0 0;padding:0;max-height:220px;overflow:auto;font-size:12px;font-family:ui-monospace,Consolas,monospace}
+.dash-console li{display:grid;grid-template-columns:70px 84px 1fr;gap:8px;padding:3px 4px;border-bottom:1px solid #f1f3f6}
+.dash-console time{color:#8a94a1}
+.dash-sev{font-weight:700}
+.dash-sev--bad{color:#c62f35}.dash-sev--warn{color:#8a6410}.dash-sev--good{color:#4a5666}
+
+/* 접힌 카드 */
+.dash-card{display:grid;gap:8px;font-size:13px}
+.dash-card-numbers{display:flex;gap:12px;color:#4a5666;font-variant-numeric:tabular-nums}
+.dash-card-numbers b{color:#26303c}
+
+/* 위성 지도 (SatMap) */
+.satmap-wrap{display:grid;gap:6px}
+.satmap-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px}
+.satmap-tools button{border:1px solid #cbd3de;background:#fff;border-radius:var(--radius-sm);padding:4px 9px;font-size:12px}
+.satmap-seg{display:inline-flex}
+.satmap-seg button{border-radius:0;margin-left:-1px}
+.satmap-seg button:first-child{border-radius:var(--radius-sm) 0 0 var(--radius-sm)}
+.satmap-seg button:last-child{border-radius:0 var(--radius-sm) var(--radius-sm) 0}
+.satmap-seg button.on{background:#1768c5;color:#fff;border-color:#1768c5}
+.satmap-pick{padding:3px 9px;border-radius:999px;background:#fff7e0;border:1px solid #d39b2a;color:#7a4a07;font-weight:600}
+.satmap{position:relative;overflow:hidden;border-radius:var(--radius-md);background:#1e2833;cursor:grab;touch-action:none;user-select:none}
+.satmap:active{cursor:grabbing}
+.satmap--pick{cursor:crosshair}
+.satmap--empty{display:grid;place-items:center;color:#cbd3de;font-size:13px;background:#26303c}
+.satmap-tiles img{position:absolute;pointer-events:none;image-rendering:auto}
+.satmap-svg{position:absolute;inset:0;pointer-events:none}
+.satmap-track{fill:none;stroke:#2ec4ff;stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round;filter:drop-shadow(0 0 1px #000)}
+.satmap-track.is-capture{stroke:#ff3b3b;stroke-width:3.5}
+.satmap-sar{stroke:#3df07a;stroke-width:7;stroke-linecap:round;opacity:.8}
+.satmap-sar.is-on{stroke:#ff3b3b}
+.satmap-lead{stroke:#ffffff;stroke-width:2;stroke-dasharray:6 5;opacity:.85}
+.satmap-sar-pt{fill:#fff;stroke:#1f8a4d;stroke-width:3}
+.satmap-sar-pt--end{stroke:#c62f35}
+.satmap-label{font-size:12px;font-weight:700;fill:#fff;paint-order:stroke;stroke:#000;stroke-width:3px}
+.satmap-mk circle{fill:#fff;stroke-width:2.5}
+.satmap-mk text{font-size:11px;font-weight:700}
+.satmap-mk--home circle{stroke:#1f8a4d}.satmap-mk--home text{fill:#1f8a4d}
+.satmap-mk--base circle{stroke:#7b3fe4}.satmap-mk--base text{fill:#7b3fe4}
+.satmap-mk--pick circle{stroke:#d39b2a;r:6}
+.satmap-mk--reflector polygon{fill:#ffd400;stroke:#000;stroke-width:1.5}
+.satmap-drone{fill:#f2b705;stroke:#17202b;stroke-width:1.5}
+.satmap-drone-halo{fill:#f2b70533;stroke:#f2b705;stroke-width:1}
+.satmap-hover{fill:#fff;stroke:#17202b;stroke-width:2}
+.satmap-north{fill:#fff;stroke:#000;stroke-width:1}
+.satmap-scale{stroke:#fff;stroke-width:3}
+.satmap-scale-bg{fill:#00000066}
+.satmap-tip{position:absolute;display:grid;gap:2px;min-width:170px;padding:6px 9px;background:#fffffff2;border-radius:var(--radius-sm);font-size:12px;box-shadow:0 4px 14px #0005;pointer-events:none;font-variant-numeric:tabular-nums}
+.satmap-tip small{color:#6b7888}
+.satmap-attr{position:absolute;right:6px;bottom:4px;font-size:10px;color:#fff;background:#0007;padding:1px 5px;border-radius:3px}
+.satmap-area--swath{fill:#ffd40026;stroke:#ffd400;stroke-width:1.5;stroke-dasharray:5 4}
+.satmap-overlay{pointer-events:none;image-rendering:pixelated}
+.satmap-area--beam{fill:#21d4fd33;stroke:#21d4fd;stroke-width:2}
+.satmap-lit{fill:#3df07a66;stroke:#3df07a;stroke-width:3;animation:satmap-pulse 1s ease-in-out infinite alternate}
+@keyframes satmap-pulse{from{opacity:.35}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){.satmap-lit{animation:none}}
+.satmap-mk--reflector.is-good polygon{fill:#3df07a}
+.satmap-mk--reflector.is-bad polygon{fill:#ff3b3b}
+.satmap-mk--reflector.is-lit polygon{fill:#3df07a;stroke:#fff}
+/* 상태판 위쪽: 큰 지도 + 계기 */
+.dash-top{display:grid;grid-template-columns:minmax(0,2.1fr) minmax(220px,1fr);gap:12px;margin-bottom:12px}
+@media (max-width:900px){.dash-top{grid-template-columns:1fr}}
+.dash-instruments--stack{flex-direction:column;align-items:center}
+.dash-instruments--stack .dash-att svg{width:180px;height:180px}
+.dash-cmp-wind line{stroke:#ff8a00;stroke-width:4;stroke-linecap:round}
+.dash-cmp-wind polygon{fill:#ff8a00}
+.dash-wind-txt{color:#b25f00;font-weight:600}
+.dash-sar{display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:8px 14px;margin:8px 0 12px;border-radius:10px;background:#eef3fa;border:1px solid #cfe0f5;font-size:14px}
+.dash-sar.is-on{background:#fdecec;border-color:#efb1b1}
+.dash-sar-lamp{width:14px;height:14px;border-radius:50%;background:#9aa6b4}
+.dash-sar.is-on .dash-sar-lamp{background:#e0242c;box-shadow:0 0 0 4px #e0242c33;animation:dash-blink 1s ease-in-out infinite alternate}
+@keyframes dash-blink{from{opacity:.45}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){.dash-sar.is-on .dash-sar-lamp{animation:none}}
+/* 261110 — 상태판 축약판(DroneDashMini) · 전체 장치 확인의 장치 상태 칸. 4분의 1 칸에 들어가게 지도와 계기를 줄인다. */
+.dash-mini{display:grid;gap:6px;align-content:start;min-width:0}
+.dash-mini__head{display:flex;align-items:center;gap:8px;font-size:12px}
+.dash-mini__body{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(150px,1fr);gap:10px;align-items:start}
+.dash-mini__map{min-width:0}
+.dash-mini__side{display:grid;gap:6px;justify-items:center}
+.dash-mini__instruments{gap:6px}
+.dash-mini__instruments .dash-att svg{width:110px;height:110px}
+.dash-mini__instruments .dash-att figcaption{font-size:11px}
+.dash-mini .dash-card-numbers{flex-wrap:wrap;justify-content:center;font-size:12px}
+/* 261110 — 드론이 아닌 장비의 상태판(GroundDash). 드론 상태판의 칩 · 패널을 그대로 쓴다. */
+.ground-dash{display:grid;gap:10px;align-content:start;min-width:0}
+.ground-dash__compass .dash-att svg{width:160px;height:160px}
+.ground-dash__mini{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:start}
+.ground-dash__mini .dash-att svg{width:110px;height:110px}
+.ground-dash__mini .dash-att figcaption{display:none}
+.ground-dash-line{display:block;grid-column:1/-1;margin-top:2px}
+.ground-dash__compass .dash-att figcaption{display:none}
+/* 261110 — 지표 타일(Stat · StatGrid, 상태 줄 개편 A안). 작은 라벨 위 · 큰 값 아래 · 왼쪽 색 띠가 상태. 칸 폭이 같아
+   장비 여럿을 나란히 놓아도 같은 값이 같은 자리에 온다. 색만으로 말하지 않게 값 앞에 ✓ ! ✕ ? 를 둔다. */
+/* 글자 타일도 그래프 칸과 같이 한 줄에 둘 — 칸 폭을 채운다(261111). 하드웨어 카드 한 줄(`--card`)은 따로. */
+.dash-stats{display:grid;gap:8px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.dash-stats--compact{gap:6px}
+.dash-stats--card{gap:4px;grid-template-columns:repeat(auto-fit,minmax(64px,1fr))}
+.dash-stat{display:flex;flex-direction:column;gap:2px;min-width:0;padding:7px 10px 8px 12px;border:1px solid #dde3ea;border-left:5px solid var(--stat-c);border-radius:var(--radius-sm);background:#fff}
+.dash-stat__label{font-size:12px;color:#6b7888;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dash-stat__value{display:flex;align-items:baseline;gap:5px;font-size:21px;line-height:1.15;color:#1d2733;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dash-stat__value i{flex:none;font-style:normal;font-size:.62em;color:var(--stat-c)}
+.dash-stat__sub{font-size:11px;color:#6b7888;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dash-stat__bar{display:block;height:5px;margin-top:3px;border-radius:3px;background:#e6eaf0;overflow:hidden}
+.dash-stat__bar>span{display:block;height:100%;background:var(--stat-c)}
+.dash-stat--good{--stat-c:#1f8a4d}
+.dash-stat--warn{--stat-c:#d39b2a}
+.dash-stat--bad{--stat-c:#e15a5a;background:#fdf3f3}
+.dash-stat--unknown{--stat-c:#a9b3bf;border-style:dashed;border-left-style:solid}
+.dash-stat--unknown .dash-stat__value{color:#6b7888}
+.dash-stats--compact .dash-stat{padding:5px 8px 6px 10px}
+.dash-stats--compact .dash-stat__value{font-size:19px}
+.dash-stats--card .dash-stat{padding:3px 6px 4px 8px;border-left-width:4px}
+.dash-stats--card .dash-stat__label{font-size:11px}
+.dash-stats--card .dash-stat__value{font-size:14px;gap:3px}
+.dash-stats--card .dash-stat__sub{display:none}
+.dash-stats--card .dash-stat__bar{height:3px;margin-top:2px}
+
+/* 실시간 상태 그래프 (261110 · 261111 — Trend.tsx). 글상자 없이 그래프가 칸 전체, 지금 상태 글자가 그 위쪽에 뜬다.
+   판의 위 40% 는 글자 자리라 선 · 띠는 그 아래에서만 그린다. 숫자는 선(끊김은 회색으로 비움 · 최신 점 맥동),
+   낱말은 색 띠(수신 없음은 빗금). 지금 상태는 글자 색과 표시로, 나쁠 때는 판 바탕도 붉게. */
+.graph-grid-wrap{display:flex;flex-direction:column;gap:3px}
+.graph-grid{display:grid;gap:8px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.graph-grid--compact{gap:6px}
+.graph-stat{position:relative;margin:0;height:84px;min-width:0;border-radius:var(--radius-sm);background:#f4f7fa;overflow:hidden;--stat-c:#a9b3bf}
+.graph-grid--compact .graph-stat{height:70px}
+.graph-stat::before{content:"";position:absolute;left:0;top:0;bottom:0;width:7px;background:var(--stat-c);z-index:1;pointer-events:none}
+.graph-stat--good{--stat-c:#1f8a4d}
+.graph-stat--warn{--stat-c:#b07a12;background:#fbf5e8}
+.graph-stat--bad{--stat-c:#c62f35;background:#fbeaea}
+.graph-stat svg{position:absolute;inset:0;display:block;width:100%;height:100%}
+.graph-stat__head{position:absolute;top:5px;left:14px;right:8px;display:flex;align-items:baseline;gap:8px;min-width:0;pointer-events:none}
+.graph-stat__label{flex:none;font-size:15px;font-weight:600;color:#3a4552}
+.graph-grid--compact .graph-stat__label{font-size:13px}
+.graph-stat__value{display:flex;align-items:baseline;gap:4px;margin-left:auto;min-width:0;font-size:22px;line-height:1.1;font-weight:700;color:#17202b;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 0 3px #f4f7fa,0 0 3px #f4f7fa}
+.graph-grid--compact .graph-stat__value{font-size:18px}
+.graph-stat__value i{flex:none;font-style:normal;font-size:.6em;color:var(--stat-c)}
+.graph-stat--bad .graph-stat__value,.graph-stat--warn .graph-stat__value{color:var(--stat-c)}
+.graph-stat--unknown .graph-stat__value{color:#6b7888;font-weight:600}
+.graph-empty{position:absolute;left:0;right:0;bottom:8px;font-size:11px;text-align:center;color:#8a97a8}
+.graph-dot{position:absolute;width:8px;height:8px;margin:-4px 0 0 -4px;border-radius:50%;background:#1768c5;border:1.5px solid #fff;box-sizing:border-box;animation:graph-pulse 1.2s ease-out infinite}
+@keyframes graph-pulse{0%{box-shadow:0 0 0 0 rgba(23,104,197,.55)}100%{box-shadow:0 0 0 8px rgba(23,104,197,0)}}
+.trend-line{fill:none;stroke:#1768c5;stroke-width:2.75;stroke-linejoin:round;stroke-linecap:round}
+.graph-stat--warn .trend-line{stroke:#b07a12}
+.graph-stat--bad .trend-line{stroke:#c62f35}
+.trend-gap{fill:#a9b3bf;opacity:.35}
+.graph-stat__big{position:absolute;left:14px;right:8px;top:26px;bottom:4px;display:flex;align-items:center;justify-content:center;gap:8px;min-width:0;font-size:30px;line-height:1.1;font-weight:700;color:#17202b;white-space:nowrap}
+.graph-stat__fit{flex:0 1 auto;min-width:0;max-width:100%;overflow:hidden;white-space:nowrap}
+.graph-stat__big i{flex:none;font-style:normal;font-size:.6em;color:var(--stat-c)}
+.graph-grid--compact .graph-stat__big{top:22px;font-size:24px}
+.graph-stat--bad .graph-stat__big,.graph-stat--warn .graph-stat__big{color:var(--stat-c)}
+.graph-stat--unknown .graph-stat__big{color:#6b7888;font-weight:600}
+.trend-threshold{stroke:#e15a5a;stroke-width:1;stroke-dasharray:4 3}
+.graph-lane{position:absolute;left:0;right:0;bottom:0;height:56%}
+.graph-lane__seg{position:absolute;top:0;bottom:0;border-right:1px solid #fff;box-sizing:border-box}
+.graph-lane__seg--good{background:#7cc79b}
+.graph-lane__seg--warn{background:#e9c27a}
+.graph-lane__seg--bad{background:#ec8f8f}
+.graph-lane__seg--unknown{background:#c9d0d8}
+.graph-lane__seg--n0{background:#9fc0e8}
+.graph-lane__seg--n1{background:#c3cbd6}
+.graph-lane__seg--n2{background:#a3d6b7}
+.graph-lane__seg--n3{background:#e7cf9f}
+.graph-lane__seg--none{background:repeating-linear-gradient(135deg,#c9d0d8 0 3px,#e8ecf1 3px 6px)}
+.graph-mark{position:absolute;top:0;bottom:0;width:0;border-left:1px dashed #6b7888;opacity:.55;pointer-events:none}
+.graph-axis{display:flex;justify-content:space-between;font-size:10px;color:#6b7888}
+.trend-toggles{display:flex;gap:6px;margin-left:auto}
+.trend-toggle{display:inline-flex;border:1px solid #cbd3de;border-radius:var(--radius-sm);overflow:hidden}
+.trend-toggle button{border:0;background:#fff;padding:3px 10px;font-size:12px;color:#26303c}
+.trend-toggle button+button{border-left:1px solid #cbd3de}
+.trend-toggle button[aria-pressed="true"]{background:#1768c5;color:#fff}
+@media (prefers-reduced-motion:reduce){.graph-dot{animation:none}}
+
+/* 로봇 모드 (RobotModeRows, 261112) — 값 옆의 출처 표시는 흐리게 */
+.rmode .rmode-src { opacity: 0.6; font-size: 0.85em; margin-left: 0.4em; }
