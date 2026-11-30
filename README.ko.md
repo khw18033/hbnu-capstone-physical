@@ -439,7 +439,7 @@ LightGlue)으로 맞췄다. 오른쪽은 EP 영상에서 찾은 문(노란 상�
 
 Copyright (c) 2026 Sysailab, Hanbat National University, and Physical-Project-mk2 contributors
 
-메인테이너: @khw18033 (데이터 스트림)
+메인테이너: @JNY03 (데이터 스트림)
 
 라이선스: MIT. 전문은 [LICENSE](LICENSE). 모델 가중치와 외부 코드는 저장소에 넣지 않고 설치 때 원래 배포처에서 받으며,
 각자의 라이선스를 따른다. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

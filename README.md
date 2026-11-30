@@ -506,7 +506,7 @@ extinguisher) from eight directions. The detection models are third-party models
 
 Copyright (c) 2026 Sysailab, Hanbat National University, and Physical-Project-mk2 contributors
 
-Maintainer: @khw18033 (data stream)
+Maintainer: @JNY03 (data stream)
 
 License: MIT. The full license text is in [LICENSE](LICENSE). Model weights
 and third-party code are not committed; they are downloaded from their
