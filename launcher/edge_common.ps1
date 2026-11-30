@@ -5,10 +5,10 @@
 $EDGE      = 'C:\mk2_edge'
 $LOGS      = Join-Path $EDGE 'logs'
 $LAUNCHER  = Join-Path $EDGE 'launcher'
-# 매뉴얼은 판이 바뀌어도 런처를 안 고치게 - C:\mk2_edge 바로 아래의 가장 새 '올인원 매뉴얼' md 를 연다
+# 매뉴얼은 판이 바뀌어도 런처를 안 고치게 - C:\mk2_edge 바로 아래의 가장 새 '올인원 매뉴얼' md 를 연다(없으면 저장소의 README.md)
 $MANUAL    = Get-ChildItem -LiteralPath $EDGE -Filter '*올인원 매뉴얼*.md' -File -ErrorAction SilentlyContinue |
   Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
-if (-not $MANUAL) { $MANUAL = Join-Path $EDGE '261123 MK2 엣지 올인원 매뉴얼 v2.md' }
+if (-not $MANUAL) { $MANUAL = Join-Path $EDGE 'README.md' }
 
 $MOSQ_EXE  = 'C:\Program Files\mosquitto\mosquitto.exe'
 $MOSQ_SUB  = 'C:\Program Files\mosquitto\mosquitto_sub.exe'
