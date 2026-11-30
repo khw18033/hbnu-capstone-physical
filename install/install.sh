@@ -145,6 +145,8 @@ PROFILES=(--profile core)
 
 if [ "$MODE" = docker ]; then
     step "4. Docker"
+    # compose 가 바인드로 쓰는 폴더를 먼저 내 것으로 만든다 — 없으면 Docker 가 root 소유로 만들어 컨테이너(uid 1000)가 못 쓴다
+    run mkdir -p state stream_data models external hf_cache
     if [ "$K3S" = 1 ]; then
         [ -f config/kubeconfig ] || { todo "config/kubeconfig 가 없다 — k3s 서버의 k3s.yaml 을 복사한다 (compose.k3s.yaml 머리 참고)"; [ "$CHECK" = 1 ] || exit 4; }
         [ -n "${DS_REDIS_PUBLIC:-}" ] || grep -qs '^DS_REDIS_PUBLIC=' .env || {
@@ -208,6 +210,9 @@ if [ "$SELECT" = 1 ]; then
         SEL=(docker run --rm "${TTY[@]}" --user "$(id -u):$(id -g)" -e HOME=/tmp -e DS_HOME=/ds -e DS_PREFLIGHT=0 \
              -v "$ROOT:/ds" -w /ds --network host ds-core:dev python tools/setup_select.py)
     fi
+    if [ ! -t 0 ] && [ ${#SEL_ARGS[@]} = 0 ]; then
+        todo "터미널이 아니라 기능을 물을 수 없다 — 비전 기능 없이(데이터 수집 · 런처만) 간다. 고르려면 --features 키,키 --accept-licenses 를 준다 (목록: python3 tools/setup_select.py --list)"
+    fi
     run "${SEL[@]}" "${SEL_ARGS[@]}"
     if [ "$CHECK" = 0 ] && [ -f config/features.json ]; then
         PROFILE="$(python3 -c 'import json;print(json.load(open("config/features.json"))["profile"])')"
@@ -222,7 +227,7 @@ if [ "$SELECT" = 1 ]; then
             else
                 [ "$PROFILE" = cpu ] && PROFILES+=(--profile vision-cpu)
                 if [ "$PROFILE" = gpu ]; then
-                    if [ "$TOOLKIT" = 0 ]; then todo "GPU 컨테이너에는 NVIDIA 컨테이너 툴킷이 필요하다: sudo bash tools/docker/install_docker_wsl.sh $USER — 그 뒤 다시 실행"
+                    if [ "$TOOLKIT" = 0 ]; then todo "GPU 컨테이너에는 NVIDIA 컨테이너 툴킷이 필요하다: sudo bash tools/docker/install_docker_wsl.sh $USER — 그 뒤 다시 실행"; VISION_OFF=1
                     else
                         PROFILES+=(--profile vision-gpu)
                         docker image inspect ds-vision-gpu-base:dev >/dev/null 2>&1 || \
@@ -249,6 +254,7 @@ fi
 # ------------------------------------------------------------------ 6. 띄우기 · 점검
 step "6. 띄우기 · 점검"
 if [ "$MODE" = docker ]; then
+    echo "  (아래 점검은 컨테이너 안에서 본 값이다 — GPU · docker · k3s 는 위 1단계(이 기기)를 본다)"
     run "${COMPOSE[@]}" run --rm preflight
     run "${COMPOSE[@]}" "${PROFILES[@]}" up -d
     echo "  끄기: ${COMPOSE[*]} ${PROFILES[*]} down"
@@ -288,6 +294,11 @@ EOF
 fi
 
 step "끝"
+if [ "$CHECK" = 0 ]; then
+    NFEAT="$(python3 -c 'import json;print(len(json.load(open("config/features.json")).get("features") or []))' 2>/dev/null || echo 0)"
+    [ "$NFEAT" = 0 ] && todo "비전 기능을 고르지 않았다 — 데이터 수집 · 런처만 깔렸다. 고르려면 설치를 다시 실행한다"
+    [ "${VISION_OFF:-0}" = 1 ] && todo "GPU 비전 컨테이너는 띄우지 않았다 (NVIDIA 컨테이너 툴킷 없음) — 가중치는 받았지만 비전 기능은 아직 돌지 않는다"
+fi
 WEB_PORT="${DS_WEB_PORT:-$( { sed -n 's/^DS_WEB_PORT=//p' .env 2>/dev/null || true; } | tail -1)}"
 echo "  웹 런처: http://127.0.0.1:${WEB_PORT:-10080}/"
 [ "$WSL" = 1 ] && echo "  Windows 바탕화면 런처: PowerShell 에서 install\\install.ps1 (또는 tools\\launcher\\install_desktop.ps1)"

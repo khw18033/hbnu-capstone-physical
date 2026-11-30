@@ -148,8 +148,9 @@ def catalog(reg, mach, feats):
                             "multi": bool(s.get("multi")), "tested": s.get("default"), "choices": ch})
             if out:
                 sides[side] = out
+        dev_cpu = any(r.startswith("cpu") for s in sides.get("device", []) for c in s["choices"] for r in c["runs_on"])
         rows.append({"key": key, "name": fn_name(spec, key), "sides": sides, "need_gpu": need_gpu,
-                     "device_stage": "device" in sides, "note": str(spec.get("note") or "")})
+                     "device_stage": "device" in sides, "device_cpu": dev_cpu, "note": str(spec.get("note") or "")})
     return rows
 
 
@@ -202,18 +203,27 @@ def ask(prompt, default=""):
     return v or default
 
 
+def gpu_note(r):
+    """GPU 가 필요한 곳을 정확히 — 기기 단계가 CPU 로 되면 서버 단계만 GPU 다"""
+    return " — 서버 단계는 GPU 필요 (기기 단계는 CPU 로 됨)" if r.get("device_cpu") else " — GPU 필요"
+
+
 def show_choice(j, c, tested):
     tag = "  (우리가 시험함)" if c["key"] == tested else ""
     note = LIC_NOTE[c["lic"]]
-    print("     %d. %-24s %-26s %s%s%s" % (j, c["shown"][:24], (c["license"] or "라이선스 미기재")[:26],
-                                       (c["source"][0] if c["source"] else "배포처 미기재"), tag, ("\n        ! " + note) if note else ""))
+    # 동의의 근거라 자르지 않는다 — 이름 다음 줄에 라이선스와 배포처를 그대로 적는다
+    print("     %d. %s%s" % (j, c["shown"], tag))
+    print("        라이선스: %s" % (c["license"] or "라이선스 미기재"))
+    print("        배포처:   %s" % (", ".join(c["source"]) if c["source"] else "배포처 미기재"))
+    if note:
+        print("        ! " + note)
 
 
 def interactive(rows, mach):
     print("\n== 기능 고르기  (이 기기: %s · %s · GPU %s)" % (mach.get("host", "?"), os.uname().machine, mach.get("gpu") or "없음"))
     print("  데이터 수집(영상 · 상태 받기 · 저장 · Redis) · 런처는 늘 들어갑니다. 비전 기능을 고르세요.\n")
     for i, r in enumerate(rows, 1):
-        warn = " — GPU 필요" if r["need_gpu"] and not mach.get("gpu") else ""
+        warn = gpu_note(r) if r["need_gpu"] and not mach.get("gpu") else ""
         dev = " · 파이 기기 단계 가능" if r["device_stage"] else ""
         print("  %2d. %s (%s)%s%s" % (i, r["name"], r["key"], dev, warn))
     sel = ask("\n번호를 쉼표로 (예: 1,3 · 비우면 비전 기능 없이): ")
@@ -330,7 +340,9 @@ def main(argv=None):
             return 0
         print(NOTICE)
         for r in rows:
-            print("\n%s (%s)%s" % (r["name"], r["key"], " — GPU 필요" if r["need_gpu"] else ""))
+            print("\n%s (%s)%s" % (r["name"], r["key"], gpu_note(r) if r["need_gpu"] else ""))
+            if not r["sides"]:
+                print("  (고를 모델 없음 — 기능만 켠다)")
             for side, sl in r["sides"].items():
                 for s in sl:
                     print("  [%s · %s]" % (side, s["label"]))

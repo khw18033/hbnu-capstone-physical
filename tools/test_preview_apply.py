@@ -12,6 +12,8 @@ import pytest
 
 from tools import preview_apply as pa
 
+pytestmark = pytest.mark.vision        # 비전 묶음(torch · ultralytics)이 있어야 돈다
+
 REPO = Path(__file__).resolve().parent.parent
 YOLOE_PT = REPO / "models" / "yoloe-11l-seg-pf.pt"
 FRAMES = REPO / "stream_data" / "pi12" / "20261126_155152" / "frames"

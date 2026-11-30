@@ -379,7 +379,7 @@ functions:
 
   object_detect:
     options: [yoloe]                    # 옛 칸 (런처 function_options) — 슬롯 model 의 명시 선택지가 된다
-    note: 객체 탐지 — 기기에서 int8 320px 로 거르고 서버 고성능 모델이 확인한다
+    note: 물체 탐지 — 기기에서 int8 320px 로 거르고 서버 고성능 모델이 확인한다
     produces: [detections]
     pattern: cascade
     criticality: mission
@@ -418,7 +418,7 @@ functions:
 
   zeroshot_detect:
     options: [yoloe]
-    note: Zero-shot 객체 탐지 — 기기는 사전 등록 프롬프트 임베딩만, 서버가 동적 프롬프트로 정밀하게
+    note: 처음 보는 물체 탐지 — 기기는 사전 등록 프롬프트 임베딩만, 서버가 동적 프롬프트로 정밀하게
     produces: [detections]
     pattern: cascade
     criticality: mission
@@ -543,7 +543,7 @@ functions:
 
   segmentation:
     options: [yoloe]
-    note: Segmentation — 기기 경량 분할로 거르고 서버 Foundation 모델이 맡는다. 기기 단계 실행체는 ds-device-runner (vision/device_stage.py)
+    note: 분할 — 기기 경량 분할로 거르고 서버 Foundation 모델이 맡는다. 기기 단계 실행체는 ds-device-runner (vision/device_stage.py)
     produces: [detections, masks]
     pattern: cascade
     criticality: best_effort
@@ -580,7 +580,7 @@ functions:
 
   depth_estimate:
     options: [unidepth, moge2_aerial]
-    note: Depth Estimation — 기기는 상대 깊이로 근거리만 보고, 서버가 정밀 거리 · 다중 시점을 맡는다
+    note: 거리 추정 — 기기는 상대 깊이로 근거리만 보고, 서버가 정밀 거리 · 다중 시점을 맡는다
     produces: [depth]
     pattern: cascade
     criticality: mission
@@ -740,7 +740,7 @@ functions:
 
   reid:
     options: [targeted]
-    note: ReID — 기기가 경량 임베딩을 보내고 서버가 유사도 · 증거를 융합한다
+    note: 재식별 — 기기가 경량 임베딩을 보내고 서버가 유사도 · 증거를 융합한다
     produces: [identities]
     consumes: [detections]
     params:
@@ -849,7 +849,7 @@ functions:
         command: null
 
   vlm:
-    note: VLM — 상황 분석은 서버 전용. 기기 경량 판은 선택이다. 실행체 없음 — 계약만
+    note: 상황 분석(VLM) — 상황 분석은 서버 전용. 기기 경량 판은 선택이다. 실행체 없음 — 계약만
     produces: [scene_text]
     pattern: server_only
     criticality: best_effort

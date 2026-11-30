@@ -617,6 +617,9 @@ def resolve_cues(t, spec_cues, avail):
             continue
         out[k] = role
     if "class" not in out:
+        if avail.get("class"):                       # 대상 정의가 아니라 탐지기를 못 쓰는 것이 원인 — 그것을 앞에 적는다
+            raise ProfileError("탐지기를 쓸 수 없어 대상 %s 을(를) 찾지 못함: %s — 탐지기 가중치를 받는다 "
+                               "(python tools/fetch_models.py 또는 런처 「모델 추가」)" % (t["name"], avail["class"]))
         raise ProfileError("대상 %s 에는 탐지기 이름(class) 근거가 있어야 한다 — 후보를 내는 것이 그것이다"
                            % t["name"])
     return out

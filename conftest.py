@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parent
 CORE_IN_VISION = {"test_model_registry.py"}
 LAYERS = {"vision": "vision", "orchestrator": "k3s"}
 #: 받은 가중치가 있는가 — 새로 받은 저장소에는 models/ 가 비어 있다. weights 표시 시험은 그때 건너뛴다
-WEIGHTS_OK = any((ROOT / "models").glob("yoloe*"))
+WEIGHTS_OK = all((ROOT / "models" / f).exists()       # 지정 물체 탐지 기본 근거(이름 · 글 설명)가 쓰는 것
+                 for f in ("yoloe-11l-seg.pt", "yoloe-11l-seg-pf.pt", "clip-vit-base-patch32"))
 
 
 def pytest_collection_modifyitems(config, items):

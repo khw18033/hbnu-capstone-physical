@@ -162,15 +162,21 @@ While running, open `http://127.0.0.1:<port>/` for each source's raw video,
 results and state ([Ports](#ports)). Video and results are stored under
 `stream_data/<source>/<run time>/`.
 
-Without devices, a recording can be replayed through the whole chain:
+The commands here use the venv install. If the installer chose Docker, run
+the same Python commands inside the core container instead:
+`docker compose run --rm core python <command>` (or `docker compose exec core python <command>`
+while it is running).
+
+Without devices, a recording you made earlier can be replayed through the whole chain:
 
 ```
 ./venv/bin/python tools/replay_source.py --source pi12 --run latest --fps 5 --loop --as replay-pi12
 ```
 
-Tests:
+Tests (install the test packages once):
 
 ```
+./venv/bin/pip install -r requirements/dev.txt
 ./venv/bin/python -m pytest -m "not vision"   # core only (no GPU, no weights)
 ./venv/bin/python -m pytest                   # everything; tests that need weights run after they are downloaded
 ```
@@ -526,14 +532,14 @@ same map contract (`twin_stream`)
 | Launcher seems stuck | `/tmp/ds_launcher/*.pid`, the last lines of each window (data server, orchestrator) | Reopen the launcher; it picks up what is running |
 
 Orchestrator state and per-unit records are in `state/orchestrator_state.json`,
-events in the Redis stream `orch_stream`. Tests: `./venv/bin/python -m pytest`
+events in the Redis stream `orchestration_stream`. Tests: `./venv/bin/python -m pytest`
 (tests that need weights run after the weights are downloaded).
 
 ## Ports
 
 | Port | Service | Used by |
 |------|---------|---------|
-| 10001 to 10012 | Data server, one per source (cam360 10001, drone 10002, robot1 10003, ep-001 10004, realsense 10005, cam360_slice 10006, a2 10007, pi12 10009, pi13 10011, drone2 10012) | device senders, browsers, operator console |
+| 10001 to 10012 | Data server, one per source (cam360 10001, drone 10002, robot1 10003, ep-001 10004, realsense 10005, cam360_slice 10006, a2 10007, pi11 10008, pi12 10009, pi13 10011, drone2 10012) | device senders, browsers, operator console |
 | 6380 | Redis streams (`camera_stream:*`, `state_stream:*`, results, orchestrator events) | vision, Pi device stages, operator console |
 | 10080 | Web launcher | operators |
 | 5000 | Private container registry | k3s Pi nodes |

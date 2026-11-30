@@ -369,6 +369,8 @@ def human_bytes(n):
 
 
 def describe(e):
+    if "<" in str(e) and ">" in str(e) and ("주소" in str(e) or "URL" in str(e)):
+        return "주소를 아직 적지 않았습니다 — config/hosts.json"     # 예시 파일의 <...> 자리표시자를 그대로 쓴 경우
     return ("%s: %s" % (type(e).__name__, e))[:200]
 
 

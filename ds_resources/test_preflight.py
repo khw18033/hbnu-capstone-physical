@@ -56,3 +56,17 @@ def test_text_is_one_page_and_mentions_every_blocked_feature():
            "summary": {"usable": 1, "blocked": 1, "total": 2}}
     out = pf.text(rep)
     assert "1개 지금 됨" in out and "까닭" in out and "이렇게" in out
+
+
+@pytest.mark.weights
+def test_weights_without_python_packages_are_not_usable():
+    """가중치가 있어도 그 모델을 돌릴 묶음(torch 등)이 없으면 「지금 됨」으로 세지 않는다 (컨테이너 안은 보지 않는다)"""
+    from ds_resources import functions as fnc
+    funcs = fnc.load()
+    base = {"gpu": "GPU", "kubectl": True, "redis": True, "container": False}
+    ok = {r["key"]: r for r in pf.features(dict(base, py={"torch": True, "ultralytics": True, "onnxruntime": True}), funcs)[0]}
+    no = {r["key"]: r for r in pf.features(dict(base, py={"torch": False, "ultralytics": False, "onnxruntime": False}), funcs)[0]}
+    assert ok["object_detect"]["usable"] and not no["object_detect"]["usable"]
+    assert "vision_pkgs" in no["object_detect"]["needs"]
+    box = {r["key"]: r for r in pf.features(dict(base, container=True, py={"torch": False}), funcs)[0]}
+    assert box["object_detect"]["usable"]                 # 컨테이너 안에서는 묶음을 보지 않는다

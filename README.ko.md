@@ -119,15 +119,19 @@ Windows 에서는 바탕화면 "데이터 스트림 실행"을 연다. 맨 위 �
 실행 중이면 브라우저에서 `http://127.0.0.1:<포트>/` 로 소스마다 원본 영상, 결과, 상태를 본다([포트](#포트)).
 받은 영상과 결과는 `stream_data/<소스>/<실행 시각>/` 에 쌓인다.
 
-기기가 없으면 녹화본으로 끝까지 시험할 수 있다:
+여기 명령은 venv 설치 기준이다. 설치 파일이 Docker 를 골랐으면 같은 파이썬 명령을 core 컨테이너 안에서 돌린다:
+`docker compose run --rm core python <명령>` (떠 있을 때는 `docker compose exec core python <명령>`).
+
+기기가 없으면 앞서 받아 둔 녹화본으로 끝까지 시험할 수 있다:
 
 ```
 ./venv/bin/python tools/replay_source.py --source pi12 --run latest --fps 5 --loop --as replay-pi12
 ```
 
-시험:
+시험 (시험 묶음을 한 번 깐다):
 
 ```
+./venv/bin/pip install -r requirements/dev.txt
 ./venv/bin/python -m pytest -m "not vision"   # core 만 (GPU, 가중치 없이)
 ./venv/bin/python -m pytest                   # 전부. 가중치가 필요한 시험은 받은 뒤에 돈다
 ```
@@ -444,14 +448,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -STA -Command "$env:DS_LAUNCHER_SE
 | 3D 창이 안 뜸 | `.venvs/twin/` 이 있는지 | `requirements/twin-viewer.txt` 를 따로 깐다. 창 없이 `--viewer` 를 빼고 지도만 |
 | 런처가 멈춘 것 같음 | `/tmp/ds_launcher/*.pid`, 각 창(데이터 서버, 오케스트레이터)의 마지막 줄 | 런처를 다시 열면 실행 중인 것을 이어받는다 |
 
-오케스트레이터 상태와 단위별 기록은 `state/orchestrator_state.json`, 사건은 Redis 스트림 `orch_stream` 에 남는다.
+오케스트레이터 상태와 단위별 기록은 `state/orchestrator_state.json`, 사건은 Redis 스트림 `orchestration_stream` 에 남는다.
 시험은 `./venv/bin/python -m pytest` (가중치가 필요한 시험은 받은 뒤에 돈다).
 
 ## 포트
 
 | 포트 | 서비스 | 쓰는 쪽 |
 |------|--------|---------|
-| 10001 ~ 10012 | 데이터 서버, 소스마다 하나(cam360 10001, drone 10002, robot1 10003, ep-001 10004, realsense 10005, cam360_slice 10006, a2 10007, pi12 10009, pi13 10011, drone2 10012) | 기기 송출, 브라우저, 가시화 |
+| 10001 ~ 10012 | 데이터 서버, 소스마다 하나(cam360 10001, drone 10002, robot1 10003, ep-001 10004, realsense 10005, cam360_slice 10006, a2 10007, pi11 10008, pi12 10009, pi13 10011, drone2 10012) | 기기 송출, 브라우저, 가시화 |
 | 6380 | Redis 스트림(`camera_stream:*`, `state_stream:*`, 결과, 오케스트레이터 사건) | 비전, 파이 기기 단계, 가시화 |
 | 10080 | 웹 런처 | 운영자 |
 | 5000 | 사설 컨테이너 레지스트리 | k3s 파이 노드 |

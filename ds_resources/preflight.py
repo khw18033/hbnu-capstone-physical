@@ -37,6 +37,8 @@ NEEDS = {
                                            "(없으면 이 기기 안에서만 돕니다)"},
     "redis": {"shown": "Redis", "how": "docker start mission-runtime-data-stream-redis 또는 "
                                        "redis-server --port 6380"},
+    "vision_pkgs": {"shown": "비전 파이썬 묶음", "how": "venv/bin/pip install -r requirements/vision-gpu.txt "
+                                                   "(GPU 없이 CPU 조각만: requirements/vision-cpu.txt)"},
     "camera": {"shown": "영상 소스", "how": "런처 소스 탭에서 소스를 켜고 그 기기 전원과 네트워크를 확인하세요"},
 }
 
@@ -124,7 +126,20 @@ def machine(probe_gpus=None):
         out["kubectl"] = _run([kube, "get", "nodes", "-o", "name"], timeout=5, env=kube_env()) is not None
     py = REPO / "venv" / "bin" / "python"
     out["python"] = str(py) if py.exists() else None
+    # 모델을 돌릴 파이썬 묶음이 이 파이썬에 깔렸는가 — 불러오지 않고 찾기만 한다(torch 는 무겁다)
+    import importlib.util
+    out["py"] = {m: importlib.util.find_spec(m) is not None for m in ("torch", "ultralytics", "onnxruntime")}
     return out
+
+
+def _pkg_ok(key, reg, py):
+    """그 모델을 이 파이썬이 돌릴 수 있는가 — ONNX · NCNN 조각은 onnxruntime, 나머지는 torch (ultralytics 모델은 그것도)"""
+    ent = ((reg or {}).get("models") or {}).get(key) or ((reg or {}).get("options") or {}).get(key) or {}
+    runner = str(ent.get("runner") or "")
+    if "_cpu" in runner or "ncnn" in runner or key.endswith("_cpu"):
+        return bool(py.get("onnxruntime"))
+    need_ul = "ultralytics" in str(ent.get("license") or "").lower()
+    return bool(py.get("torch")) and (bool(py.get("ultralytics")) or not need_ul)
 
 
 def _weight_state(models, dest=None):
@@ -183,6 +198,12 @@ def features(mach, funcs, catalog=None, dest=None, reg=None):
     want = sorted({o for g in funcs.values() for o in (g.get("options") or [])}
                   | {k for (_fn, _side, _r), (_sl, ch) in slot_ch.items() for k in ch})
     wstate = _weight_state(want, dest)
+    if reg is None:
+        try:
+            from ds_resources import functions as fnc
+            reg = fnc._registry(None)
+        except Exception:  # noqa: BLE001 — 못 읽으면 묶음은 보지 않는다
+            reg = None
     rows = []
     for name, g in sorted(funcs.items()):
         opts = list(g.get("options") or [])
@@ -196,8 +217,10 @@ def features(mach, funcs, catalog=None, dest=None, reg=None):
                 if sl["role"] == "model":
                     _sl, ch = slot_ch.get((name, side, sl["role"]), (sl, []))
                     slot_ok += [k for k in ch if wstate.get(k, (None, ""))[0]]
+        cand = list(slot_ok)                              # 가중치가 있는 모델 — 아래에서 묶음까지 본다
         if opts:
             ok_opts = [o for o in opts if wstate.get(o, (None, ""))[0]] + slot_ok
+            cand += ok_opts
             if not ok_opts:
                 usable = False
                 needs.append("weights")
@@ -210,6 +233,7 @@ def features(mach, funcs, catalog=None, dest=None, reg=None):
                     continue                              # 위 1) 이 본다 (옛 문구 그대로)
                 _sl, ch = slot_ch.get((name, side, sl["role"]), (sl, []))
                 good = [k for k in ch if wstate.get(k, (None, ""))[0]]
+                cand += good
                 if sl["optional"] or st["optional"] or good:
                     continue
                 usable = False
@@ -221,6 +245,12 @@ def features(mach, funcs, catalog=None, dest=None, reg=None):
                     why.append("%s 단계 %s(%s) 에 쓸 수 있는 모델이 없음 — %s" % (
                         side, sl["label"], sl["role"],
                         "; ".join("%s: %s" % (k, wstate.get(k, (None, "모름"))[1] or "없음") for k in ch)))
+        # 1c) 가중치가 있어도 그것을 돌릴 파이썬 묶음이 없으면 안 된다 — 이 기기에서 잰 것만(컨테이너 안은 비전 컨테이너가 따로다)
+        if usable and cand and mach.get("py") and not mach.get("container") and reg is not None \
+                and not any(_pkg_ok(k, reg, mach["py"]) for k in cand):
+            usable = False
+            needs.append("vision_pkgs")
+            why.append("가중치는 있지만 이 기기 파이썬에 모델을 돌릴 묶음(torch · ultralytics · onnxruntime)이 없음")
         # 2) 서버 단계에 GPU 가 필요한가
         gpu_stage = any((s.get("needs") or {}).get("accel") == "gpu" for s in g["stages"].values())
         if gpu_stage and mach.get("gpu") is False:
@@ -466,6 +496,9 @@ def text(rep):
     m = rep["machine"]
     lines = ["이 기기: %s, CPU %s코어, 메모리 %s GB, 디스크 여유 %s GB" % (
         m.get("host"), m.get("cpu"), m.get("mem_gb"), m.get("disk_gb"))]
+    if m.get("container"):
+        lines.append("(컨테이너 안에서 본 값이다 — GPU · docker · k3s 는 호스트에서 다르게 보일 수 있다. "
+                     "아래 명령의 venv/bin/python 은 docker compose run --rm core python 으로 바꿔 쓴다)")
     gpu = m.get("gpu")
     lines.append("GPU: %s" % ("없음" if gpu is False else (("모름 (컨테이너 안에서는 안 보일 수 있습니다)"
                                                             if m.get("container") else "모름") if gpu is None else
@@ -487,7 +520,9 @@ def text(rep):
         for i in rep["install"]:
             lines.append("  - %s: %s" % (i["what"], i["how"]))
             if i["count"]:
-                lines.append("      기능 %d개가 풀립니다: %s" % (i["count"], ", ".join(i["unlocks"][:6])))
+                more = len(i["unlocks"]) - 6
+                lines.append("      기능 %d개가 풀립니다: %s%s" % (i["count"], ", ".join(i["unlocks"][:6]),
+                                                          (" 외 %d개" % more) if more > 0 else ""))
     return "\n".join(lines)
 
 

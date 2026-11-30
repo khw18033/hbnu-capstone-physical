@@ -588,9 +588,8 @@ models:
       unconfirmed: 0.25
     arms:
       - kind: yoloe_free
-        # 경로는 **이 PC(jin24) 기준**이다 — 검수 초안 도구가 이 블록을 쓴다.
-        # 다른 기계에서는 `river` 쪽 arm 처럼 models/ 로 바꾼다
-        weight: /home/jin24/Physical-Project-mk2-jny-backup/local/yoloe-11s-seg-pf.pt
+        # 검수 초안 도구가 이 블록을 쓴다. 경로는 저장소 기준(models/)
+        weight: models/yoloe-11s-seg-pf.pt
         conf: 0.05
         # 프리 어휘 이름 → 우리 클래스. **지도에 없는 이름은 unconfirmed 로 간다.**
         vocab_map:
