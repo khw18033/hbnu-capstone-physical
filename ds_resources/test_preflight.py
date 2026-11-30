@@ -70,3 +70,15 @@ def test_weights_without_python_packages_are_not_usable():
     assert "vision_pkgs" in no["object_detect"]["needs"]
     box = {r["key"]: r for r in pf.features(dict(base, container=True, py={"torch": False}), funcs)[0]}
     assert box["object_detect"]["usable"]                 # 컨테이너 안에서는 묶음을 보지 않는다
+
+
+def test_only_functions_that_really_run_are_runnable():
+    """런처 목록에 낼 것(runnable)은 실제로 도는 기능만 — 계약만 있는 기능, 공급 팩이 없는 extension 기능,
+    런처 밖(launcher: false) 기능은 빠진다"""
+    mach = dict(pf.machine(probe_gpus=lambda: []), gpu="x", kubectl=True)
+    by = {r["key"]: r for r in pf.features(mach, _funcs())[0]}
+    for k in ("object_track", "reid", "multi_cam_track", "vlm", "digital_twin", "nav_suggest", "object_detect"):
+        assert by[k]["runnable"] is True, k
+    for k in ("single_cam_track", "nav_drive", "slam", "anomaly_detect", "model_train", "model_update",
+              "motor_control", "multi_robot_assign"):
+        assert by[k]["runnable"] is False, k

@@ -460,11 +460,24 @@ def test_snapshot_counts_loading_units_in_gpu_budget(tmp_path):
 FUNCS = {"functions": {
     "det": {"pattern": "cascade", "criticality": "mission", "trigger": "always", "note": "거름 → 서버 탐지",
             "stages": {"device": {"cpu_m": 1600, "mem_mb": 512, "roles": ["robot"], "optional": True,
-                                  "egress_kb": 0.05, "note": "파이 1차 거름"},
+                                  "egress_kb": 0.05, "note": "파이 1차 거름",
+                                  "image": "reg/det:1", "command": ["python", "det.py"]},
                        "server": {"cpu_m": 500, "mem_mb": 2048, "roles": ["gpu"], "note": "서버 탐지"}}},
     "reid": {"pattern": "split", "criticality": "mission", "trigger": "on_request", "note": "특징 → 융합",
              "stages": {"device": {"cpu_m": 900, "mem_mb": 256, "roles": ["robot"], "note": "특징 추출"},
                         "server": {"cpu_m": 400, "mem_mb": 1024, "roles": ["gpu"], "note": "유사도 융합"}}}}}
+
+
+def test_contract_only_optional_device_stage_is_left_out(tmp_path):
+    """실행체가 애초에 없는 optional 기기 단계(물체 추적 같은 계약만)는 배치표에 「못 함」으로 남지 않는다"""
+    from ds_resources import functions as fnc
+    k, _r, _c = make(tmp_path)
+    reg = {"functions": {"trk": {"pattern": "cascade", "criticality": "mission", "trigger": "always", "note": "추적",
+                                 "stages": {"device": {"cpu_m": 300, "mem_mb": 256, "roles": ["robot"], "optional": True},
+                                            "server": {"cpu_m": 200, "mem_mb": 256, "roles": ["gpu"]}}}}}
+    stages, _res, _oth = fnc.expand(fnc.load(reg), ["trk"], sources=["pi12"])
+    out = k.ready_stages(stages, {})
+    assert [s["stage"] for s in out] == ["server"]
 
 
 def func_setup(tmp_path, names):
@@ -660,13 +673,13 @@ def audit_setup(tmp_path, names, sources=("pi12", "robot1"), with_pi12=False, cp
 
 
 def test_audit_case1_executorless_device_stage_is_not_put_on_pi7(tmp_path):
-    """점검 원인 1: 실행체 없는 기기 단계가 pi7 에 놓여 failed 가 되고 판정은 ok 로 남았다 → 이제 놓지 않는다"""
+    """점검 원인 1: 실행체 없는 기기 단계가 pi7 에 놓여 failed 가 되고 판정은 ok 로 남았다 → 이제 놓지 않는다.
+    계약만 있는 optional 기기 단계는 아예 빼므로 「못 함」으로도 남지 않고 기능은 서버 단계만으로 온전히 돈다"""
     k, r, rid = audit_setup(tmp_path, ["tgt"])
     plan = k.state.data["requests"][rid]["plan"]
     assert [u["task"] for u in plan["cpu_units"]] == ["tgt.server"]
-    codes = {x["item"]: x["code"] for x in plan["refused"]}
-    assert codes == {"cpu:tgt.device@pi12": "no_executor", "cpu:tgt.device@robot1": "no_executor"}
-    assert plan["functions"]["tgt"]["verdict"] == "degraded" and plan["functions"]["tgt"]["quality"] == "server_only"
+    assert not [x for x in plan["refused"] if x["item"].startswith("cpu:tgt.")]
+    assert plan["functions"]["tgt"]["verdict"] == "ok"
     assert k.cpu_ex.launched == []                                      # 파이에 아무것도 띄우지 않았다
     assert not [u for u in k.state.units().values() if u.get("status") == "failed"]
 

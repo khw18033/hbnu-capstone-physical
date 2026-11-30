@@ -68,7 +68,7 @@ PRIORITY_CLASSES = {"safety": "ds-safety-high", "mission": "ds-mission", "best_e
 
 #: 기능 칸 — 칸 추가만 한다. 기존 칸의 이름 · 뜻은 바꾸지 않는다
 FUNCTION_KEYS = ("pattern", "criticality", "trigger", "note", "forbid", "stages", "options",
-                 "produces", "consumes", "params")
+                 "produces", "consumes", "params", "launcher")
 FUNCTION_REQUIRED = ("pattern", "criticality", "trigger", "note", "stages")
 NEEDS_KEYS = ("arch", "sensors", "accel", "cores", "robot")
 #: 로봇 능력 (2026-11-30, 사용자 결정 「움직일 수 있는 로봇에만 부여」) — 레지스트리 robots.<소스>.caps 와
@@ -403,6 +403,8 @@ def _function(name, body, cue_choices=None):
           "produces": _artifacts(body.get("produces"), what + ".produces"),
           "consumes": _artifacts(body.get("consumes"), what + ".consumes"),
           "params": _params(body.get("params"), what + ".params"),
+          # 런처 기능 목록에 내나 — false 면 다른 길(모델 탭 · 도구)로 쓰는 기능이다. 기본 참
+          "launcher": _bool(body.get("launcher", True), what + ".launcher"),
           "stages": {}}
     fn["priority_class"] = PRIORITY_CLASSES[fn["criticality"]]
     stages = _dict(body["stages"], SIDES, what + ".stages")

@@ -259,6 +259,7 @@ function Hook-OverShot {
     Write-PreviewProfile
     $pl = [ordered]@{ op = "rerender"; out = $script:OvfOut; profile = $PreviewWsl; model = @(Ovf-Models) }
     if ($script:PreviewPath) { $pl.run = (To-WslPath $script:PreviewPath) }
+    else { $pl.sample = $true; $pl.sources = @((Current-Config).onAll) }   # 표본 장(README 그림) 먼저, 그 모델 결과가 없으면 고른 소스의 최근 결과
     $fr = $script:Ovf.frame
     if ($null -ne $fr -and $script:Ovf.forPath -eq $script:PreviewPath) {
         # 같은 장을 계속 쓴다 — 실행 중이면 결과가 늘어 「가장 많이 잡힌 장」이 바뀌어 그림이 튀지 않게
@@ -358,6 +359,8 @@ function Ovf-Once($req) {
     if ($p.op -eq "rerender") {
         $argv += "--rerender"
         if ($p.run) { $argv += @("--run", [string]$p.run) }
+        elseif (@($p.sources).Count) { $argv += @("--sources") + @($p.sources) }
+        if ($p.sample) { $argv += "--sample" }
         if ($null -ne $p.frame) { $argv += @("--frame", [string]$p.frame) }
         if (@($p.model).Count) { $argv += @("--model") + @($p.model) }
     } else {

@@ -1,0 +1,5 @@
+# 디지털 트윈 지도의 로봇 위치 특정(실험) — 특징점 매칭 (선택 의존, core 에는 넣지 않는다)
+# 따로 venv 에 깐다(본 venv 의 torch 를 함께 쓴다):
+#   python -m venv --system-site-packages .venvs/match && .venvs/match/bin/pip install -r requirements/twin-match.txt
+# 라이선스: LightGlue Apache-2.0 · ALIKED BSD-3-Clause
+lightglue @ git+https://github.com/cvg/LightGlue.git

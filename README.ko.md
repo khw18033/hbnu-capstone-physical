@@ -274,10 +274,13 @@ Windows 런처는 [`tools/launcher/launcher.ps1`](tools/launcher/launcher.ps1)�
 | 360 슬라이스 | 360 파노라마를 원근 사진으로 잘라 별도 소스(`cam360_slice`)로 낸다 | | [`e2p/`](e2p/) |
 | 스캔 탐지 창구 (`/scan/*`) | 장치를 45° 씩 돌리며 지정 대상의 판정, 방위, 거리를 모은다 | | [`scan_desk.py`](scan_desk.py) |
 | 경로 권고 (`nav_suggest`) | 갈 수 있는 바닥과 로봇 명령을 보여 준다(보내지 않음) | 외부 기능 팩 | 외부 기능 팩 |
-| 모델 학습, 업데이트 (`model_train`, `model_update`) | 서버에서 학습하고 기기에 배포한다 | 받아서 적용 | 학습(서버 전용) |
+| 디지털 트윈 지도 (`digital_twin`) | 고른 고정 카메라 전부로 3D 지도 하나를 만들어 새 창에 보여 준다. 같은 줄의 나머지 소스(로봇, 드론, 다른 카메라)는 지도 위에 위치와 지나온 길을 표시(실험) | | RealSense 깊이, 360 카메라는 Depth Anything 3. 로봇 위치는 ALIKED, LightGlue |
+| 상황 분석 (`vlm`) | 고른 소스의 최근 장을 글로 적는다(사람, 장애물, 위험 요소). 런처가 창 하나를 띄우고 결과는 `vlm_stream:<소스>` | | Qwen3-VL-2B ([`vision/vlm_describe.py`](vision/vlm_describe.py)) |
 
-움직임 제어, 긴급정지, 센서 수집, SLAM, VLM, 이동 예측, 경로 계획, 다중 로봇 배정 같은 기능은 배치 규칙(어디서 돌아야
-하는지)만 정의되어 있고 실행체는 없다(레지스트리의 "계약만"). 실행체를 붙이면 같은 배치 규칙으로 놓인다.
+런처의 기능 목록에는 실제로 도는 기능만 나온다. 움직임 제어, 긴급정지, 센서 수집, SLAM, 이동 예측, 경로 계획, 다중 로봇 배정,
+이동 실행 같은 기능은 배치 규칙(어디서 돌아야 하는지)만 정의되어 있고 실행체는 없다(레지스트리의 "계약만"). 실행체를 붙이면
+같은 배치 규칙으로 놓이고 목록에 나온다. 모델 받기와 갱신은 런처의 모델 탭과 `tools/fetch_models.py`, 지정 대상 학습은
+`vision/train_custom_pe.py` 가 맡는다.
 
 #### 지정 물체 탐지와 근거 카드
 
@@ -328,7 +331,7 @@ Windows 런처는 [`tools/launcher/launcher.ps1`](tools/launcher/launcher.ps1)�
 | 거리 추정, 360 카메라 지도 | Depth Anything 3 (ByteDance Seed), UniDepth | <https://github.com/ByteDance-Seed/Depth-Anything-3>, <https://github.com/lpiccinelli-eth/UniDepth> |
 | 하천 부유물 탐지(항공 깊이) | AerialMetric (MoGe-2) | <https://github.com/kuieless/AerialMetric> |
 | 재식별 | LightGlue, SuperPoint (ETH CVG) | <https://github.com/cvg/LightGlue> |
-| 근거 설명(선택) | Qwen3-VL | <https://github.com/QwenLM/Qwen3-VL> |
+| 상황 분석 | Qwen3-VL | <https://github.com/QwenLM/Qwen3-VL> |
 | 경로 권고 | TwinLiteNet+, CityWalker (외부 기능 팩) | <https://github.com/chequanghuy/TwinLiteNetPlus>, <https://github.com/ai4ce/CityWalker> |
 | 로봇 위치 특정(실험) | ALIKED, LightGlue | <https://github.com/Shiaoming/ALIKED>, <https://github.com/cvg/LightGlue> |
 | RealSense 깊이 | Intel RealSense SDK | <https://github.com/IntelRealSense/librealsense> |
@@ -429,6 +432,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -STA -Command "$env:DS_LAUNCHER_SE
 
 #### 디지털 트윈 지도
 
+런처 기능 탭에서 "디지털 트윈 지도"를 고르고 고정 카메라(`cam360`, `realsense`) 칸에 체크하면, 실행 때 지도 하나를 짓는 3D 창이
+뜬다. 첫 고정 카메라(`cam360` 이 있으면 `cam360`)가 지도 좌표를 정하고, 나머지 고정 카메라는 특징점 매칭으로 그 지도에 놓아 같은
+지도에 더한다([`ds_resources/twin/multi.py`](ds_resources/twin/multi.py)). 자동으로 맞지 않으면 `config/twin_poses.json` 에
+자세(4×4)를 적는다. 같은 줄의 나머지 소스(로봇, 드론, 다른 카메라)는 지도 위에 위치와 지나온 길을 표시한다(실험). 카메라 모델은
+`config/robots*.json` 의 `camera` 칸이고(Go1 은 어안), 없으면 화각 90° 원근으로 본다. 런처 쪽은
+[`tools/launcher/parts/75_twin.ps1`](tools/launcher/parts/75_twin.ps1), 위치 특정은
+[`ds_resources/twin/localize.py`](ds_resources/twin/localize.py)다. 3D 창은 `requirements/twin-viewer.txt`, 로봇 위치는
+`requirements/twin-match.txt` 를 따로 깐다(`.venvs/twin`, `.venvs/match`). RealSense 지도는 pi6 에서 깊이 송출
+(`realsense_work/rs_capture.py --serve 8092`)이 돌아야 한다.
+
 고정 카메라마다 Provider 하나([`ds_resources/twin/providers/`](ds_resources/twin/providers/))가 같은 지도 계약(`twin_stream`)을
 쓴다([`docs/디지털_트윈_지도.md`](docs/디지털_트윈_지도.md)).
 
@@ -445,6 +458,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -STA -Command "$env:DS_LAUNCHER_SE
 | 파이 작업이 안 뜸 | `kubectl get pods -A`, [`orchestrator/cluster/smoke_test.sh`](orchestrator/cluster/smoke_test.sh) | 노드가 Ready 인지, 사설 레지스트리(:5000)에 이미지가 있는지 |
 | 외부 기능 팩이 안 돔 | `state/logs/cpu-<기능>.device@<소스>-*.log`, Redis `ext_telemetry:<팩>:<소스>` | `extensions test <팩>` 으로 한 장만 돌려 본다 |
 | "라이선스 동의가 필요합니다" | `extensions check <팩> --json` 의 `licenses` | 조건을 확인한 뒤 `install --accept-license` 또는 런처 동의 창 |
+| 트윈 지도 "깊이 송출을 켜지 못함" | 트윈 창의 마지막 줄, 파이의 `/tmp/ds_rgbd_serve.log` | RealSense 깊이 송출(`realsense_work/rs_capture.py --serve 8092`)은 러너가 SSH 키로 켠다. 키가 없으면 파이에서 직접 켠다 (`DS_PI_USER` 로 사용자 변경) |
 | 3D 창이 안 뜸 | `.venvs/twin/` 이 있는지 | `requirements/twin-viewer.txt` 를 따로 깐다. 창 없이 `--viewer` 를 빼고 지도만 |
 | 런처가 멈춘 것 같음 | `/tmp/ds_launcher/*.pid`, 각 창(데이터 서버, 오케스트레이터)의 마지막 줄 | 런처를 다시 열면 실행 중인 것을 이어받는다 |
 

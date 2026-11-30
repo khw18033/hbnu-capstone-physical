@@ -265,7 +265,14 @@
    "max_duration_s": 8,
    "heartbeat_timeout_s": 12.0
   },
-  "armed": false
+  "armed": false,
+  "camera": {
+   "_comment": "디지털 트윈 지도의 위치 특정이 쓰는 가정값 — 보정 아님. Go1 머리 카메라는 어안이라 등거리 어안으로 펴서 맞춘다(원은 영상에서 찾는다)",
+   "model": "fisheye",
+   "fov_deg": 190,
+   "center": "auto",
+   "out_fov_deg": 100
+  }
  },
  "ep-001": {
   "name": {

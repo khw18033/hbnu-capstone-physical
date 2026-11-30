@@ -81,6 +81,12 @@ class Matcher:
         k1 = f1["keypoints"][0][m[:, 1]].cpu().numpy().astype(np.float64)
         return k0, k1, sc.cpu().numpy().astype(np.float64)
 
+    def match_idx(self, f0, f1):
+        """→ (m N×2 int: [f0 의 점 번호, f1 의 점 번호], score N) — 3D 를 미리 올려 둔 쪽과 짝을 지을 때"""
+        with self.torch.inference_mode():
+            out = self.matcher({"image0": f0, "image1": f1})
+        return out["matches"][0].long().cpu().numpy(), out["scores"][0].cpu().numpy().astype(np.float64)
+
     @staticmethod
     def keypoints(f):
         return f["keypoints"][0].cpu().numpy().astype(np.float64)

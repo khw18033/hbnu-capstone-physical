@@ -653,6 +653,23 @@ def find_runs(root, models, limit=50):
     return [(r, m) for _t, r, m in out[:limit]]
 
 
+#: 기본 미리보기 표본 — RealSense 한 장과 그 저장된 결과(yoloe). 기기 · 녹화 없이도 오버레이를 바꿔 볼 수 있다
+SAMPLE_RUN = Path(__file__).resolve().parent / "launcher" / "sample" / "realsense" / "20261130_222934"
+
+
+def prefer_run(sources, models):
+    """고른 소스들 중 그 모델 결과가 있는 가장 최근 실행 폴더 (없으면 None → 전체에서 고른다).
+    다른 소스나 시험 실행이 결과를 쓸 때마다 미리보기 장면이 바뀌지 않게 한다"""
+    root = _settings().ds_home() / "stream_data"
+    found = []
+    for s in sources or []:
+        d = root / str(s)
+        if d.is_dir():
+            found += [((r / "vision" / m / "results.jsonl").stat().st_mtime, r) for r, m in find_runs(d, models, limit=1)]
+    found.sort(key=lambda t: -t[0])
+    return str(found[0][1]) if found else None
+
+
 def _no_results(where, models):
     return NoResults("저장된 결과가 없습니다 (%s · 모델 %s) — 그 모델을 켜고 한 번 실행하면 생깁니다"
                % (where, " ".join(models)))
@@ -868,7 +885,7 @@ def _fill_target_style(vi, cc, cfg):
 
 
 def rerender(run=None, models=None, frame=None, out="state/preview", config=None, profile=None, sets=(),
-             recent=RERENDER_RECENT, cache=True, memo=None):
+             recent=RERENDER_RECENT, cache=True, memo=None, sources=None, sample=False):
     """저장된 결과 한 줄을 지금 오버레이 설정으로 다시 그린다 — 모델 호출 0회.
 
     → {ok, overlay, ms, n, drawn, source: "cached", frame, model, run, stream, cache: hit|miss, summary, ...}
@@ -878,6 +895,10 @@ def rerender(run=None, models=None, frame=None, out="state/preview", config=None
     want = [m for m in want if m and m not in DEPTH_ONLY]
     if not want:
         raise Bad("깊이 모델은 다시 그릴 수 없습니다 (깊이 지도를 저장하지 않습니다) — 「실제로 돌려 보기」를 쓰십시오")
+    if not run and sample and any(_has_results(SAMPLE_RUN, m) for m in want):
+        run = str(SAMPLE_RUN)                                # 기본 미리보기 — 저장소에 든 표본 장 (README 의 그림과 같은 장)
+    if not run and sources:
+        run = prefer_run(sources, want)                      # 런처에서 고른 소스의 최근 결과 — 없으면 전체에서
     run_dir, model, frame_from_path = resolve_run(run, want)
     frame = frame if frame is not None else frame_from_path
     results = _results_of(run_dir, model)
@@ -1014,7 +1035,7 @@ def handle(req, state):
             res = rerender(req.get("run"), req.get("model") or req.get("models"), req.get("frame"),
                            req.get("out") or "state/preview", req.get("config"), req.get("profile"),
                            req.get("set") or (), req.get("recent") or RERENDER_RECENT,
-                           not req.get("no_cache"), state["memo"])
+                           not req.get("no_cache"), state["memo"], req.get("sources"), bool(req.get("sample")))
         elif op == "preview":
             res = preview(req.get("image"), req.get("models"), req.get("out") or "state/preview",
                           req.get("config"), req.get("profile"), req.get("set") or (),
@@ -1172,6 +1193,8 @@ def main(argv=None):
                    help="실행 폴더 · 그 frames/ 의 그림 · 소스 폴더 (없으면 DS_HOME/stream_data 에서 가장 최근)")
     r.add_argument("--model", nargs="+", metavar="모델", help="그릴 모델 — 결과가 있는 첫 것 (기본 --models)")
     r.add_argument("--frame", type=int, metavar="N", help="그 장 번호 (없으면 최근 결과 중 검출이 가장 많은 장)")
+    r.add_argument("--sample", action="store_true", help="--run 이 없을 때 저장소의 표본 장(README 의 그림)을 먼저 쓴다")
+    r.add_argument("--sources", nargs="*", metavar="소스", help="--run 이 없을 때 이 소스들의 최근 결과를 먼저 쓴다")
     r.add_argument("--no-cache", action="store_true", help="캐시를 쓰지 않고 다시 그린다")
     w = ap.add_argument_group("상주 워커 (런처가 한 번 띄워 두고 줄마다 요청한다)")
     w.add_argument("--serve", action="store_true", help="표준입력 JSON 줄 → 표준출력 JSON 줄 (serve() 머리 주석)")
@@ -1185,7 +1208,8 @@ def main(argv=None):
         with contextlib.redirect_stdout(sys.stderr if a.json else sys.stdout):
             try:
                 res = rerender(a.run or a.image, a.model or a.models, a.frame, a.out, a.config, a.profile, a.set,
-                               a.recent if a.recent != DEFAULT_RECENT else RERENDER_RECENT, not a.no_cache)
+                               a.recent if a.recent != DEFAULT_RECENT else RERENDER_RECENT, not a.no_cache,
+                               sources=a.sources, sample=a.sample)
             except Bad as exc:
                 res = {"ok": False, "overlay": None, "why": str(exc), "summary": str(exc), "source": "cached",
                        "empty": isinstance(exc, NoResults)}

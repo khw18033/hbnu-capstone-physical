@@ -124,6 +124,65 @@ def resolve_live(source, hosts_path=None):
     raise ValueError("live 소스 주소를 모른다: %r (URL 을 주거나 config/hosts.json 에 적어라)" % source)
 
 
+#: 깊이 송출이 꺼져 있으면 그 파이에 SSH 로 켠다 (rs_capture.py --serve — 영상 서비스 realsense-mjpeg 는 건드리지 않는다).
+#: 파이 사용자 · 명령은 환경변수로 바꾼다. 비밀번호는 쓰지 않는다 — SSH 키가 있어야 한다
+RGBD_SERVE_CMD = os.environ.get(
+    "DS_RGBD_SERVE_CMD",
+    "~/rs_venv/bin/python ~/rs_capture.py --serve %d --seconds 0 --no-save" % LIVE_RGBD_PORT)
+_STARTED = []
+
+
+def _ssh(host, cmd, timeout=20):
+    import subprocess
+    user = os.environ.get("DS_PI_USER", "physical")
+    return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "%s@%s" % (user, host), cmd],
+                          capture_output=True, text=True, timeout=timeout)
+
+
+def ensure_live(url, wait_s=30.0, log=print, ssh=None):
+    """깊이 송출(:8092)이 응답하지 않으면 그 파이에 켠다 → 켰으면 True. 이미 돌고 있으면 False.
+    켠 것은 프로그램이 끝날 때 stop_started() 가 끈다(이미 돌던 것은 그대로 둔다)"""
+    from urllib.parse import urlparse
+    try:
+        _get(url + "/health", timeout=3.0)
+        return False
+    except Exception:  # noqa: BLE001 — 꺼져 있다
+        pass
+    u = urlparse(url)
+    if u.port != LIVE_RGBD_PORT:
+        return False
+    ssh = ssh or _ssh
+    log("깊이 송출 %s 이 꺼져 있어 그 파이에 켭니다 (%s)" % (url, RGBD_SERVE_CMD))
+    # 돌고 있나는 포트로 본다 — pgrep -f 는 이 명령줄 자체(실행 명령이 들어 있다)와 맞아 버린다
+    r = ssh(u.hostname, "ss -ltn | grep -q ':%d ' || (setsid nohup %s > /tmp/ds_rgbd_serve.log 2>&1 < /dev/null &)"
+            % (LIVE_RGBD_PORT, RGBD_SERVE_CMD))
+    if r.returncode != 0:
+        raise RuntimeError("깊이 송출을 켜지 못함 (ssh %s): %s — 파이에서 직접: %s"
+                           % (u.hostname, (r.stderr or r.stdout).strip()[:200], RGBD_SERVE_CMD))
+    t0 = time.time()
+    while time.time() - t0 < wait_s:
+        try:
+            _get(url + "/health", timeout=3.0)
+            _STARTED.append(u.hostname)
+            log("깊이 송출 켜짐 (%.0f 초)" % (time.time() - t0))
+            return True
+        except Exception:  # noqa: BLE001
+            time.sleep(1.0)
+    tail = ssh(u.hostname, "tail -5 /tmp/ds_rgbd_serve.log").stdout.strip()
+    raise RuntimeError("깊이 송출이 %d 초 안에 응답하지 않음 — 파이 로그 /tmp/ds_rgbd_serve.log: %s" % (wait_s, tail[-300:]))
+
+
+def stop_started(ssh=None):
+    """ensure_live 가 켠 깊이 송출만 끈다"""
+    ssh = ssh or _ssh
+    while _STARTED:
+        host = _STARTED.pop()
+        try:
+            ssh(host, "pkill -TERM -f '[r]s_capture.py --serve' || true", timeout=10)
+        except Exception:  # noqa: BLE001 — 끝내는 길이라 막지 않는다
+            pass
+
+
 def _get(url, timeout=5.0):
     with urllib.request.urlopen(url, timeout=timeout) as r:
         return r.read()

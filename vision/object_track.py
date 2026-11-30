@@ -54,7 +54,9 @@ def resolve(profile, running, reg=None):
     picks = profile.get("functions") or {}
     params = (profile.get("function_params") or {}).get("object_track")
     slot = ((picks.get("object_track") or {}).get("server") or {}).get("tracker")
-    if params is None and "object_track" not in picks:
+    # 재식별 · 다중 카메라 추적은 트랙 위에서 돈다 — 그것만 골라도 추적을 함께 켠다
+    if params is None and not ({"object_track", "reid", "multi_cam_track"} & (set(picks) | set(
+            profile.get("function_params") or {}))):
         return None
     params = params or {}
     reg = reg or _registry()

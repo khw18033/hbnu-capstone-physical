@@ -5179,7 +5179,15 @@ def main():
             tr = load_runner(tsel["tracker"], spec, "cpu", (cfg.get("models") or {}).get(tsel["tracker"]))
             cfg["_track"] = ot.ObjectTrackStep(tsel["tracker"], tr, tsel["function"], tsel["model"],
                                                (cfg.get("overlay") or {}).get("min_conf"))
-            _tsrc = ((raw.get("function_params") or {}).get("object_track") or {}).get("sources")
+            _fp = raw.get("function_params") or {}
+            _tsrc = (_fp.get("object_track") or {}).get("sources")
+            # 재식별 · 다중 카메라 추적이 고른 소스도 트랙이 있어야 한다 — 그 소스를 추적 대상에 더한다
+            _more = [x for f in ("reid", "multi_cam_track") for x in ((_fp.get(f) or {}).get("sources")
+                                                                     or (_fp.get(f) or {}).get("group_sources") or [])]
+            if _tsrc and _more:
+                _tsrc = sorted(set(_tsrc) | set(_more))
+            elif not _tsrc and _more and "object_track" not in _fp:
+                _tsrc = sorted(set(_more))
             cfg["_track"].sources = set(_tsrc) if _tsrc else None     # 없으면 이 프로세스의 소스 전부 (예전 그대로)
             log("물체 추적: %s ← %s (%s) — 결과 vision_stream:<기기>:track" % (tsel["tracker"], tsel["function"],
                                                                          tsel["model"]))

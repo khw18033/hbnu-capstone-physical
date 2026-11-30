@@ -328,12 +328,16 @@ in the launcher's model slots. Results go to the Redis stream
 | 360 slicing | Cuts 360 panoramas into perspective views as a separate source (`cam360_slice`) | | [`e2p/`](e2p/) |
 | Scan desk (`/scan/*`) | Turns a device 45° at a time and collects verdict, bearing and distance of a target | | [`scan_desk.py`](scan_desk.py) |
 | Path suggestion (`nav_suggest`) | Shows the drivable floor and robot moves (not sent) | External feature pack | External feature pack |
-| Model training, update (`model_train`, `model_update`) | Trains on the server and deploys to devices | Receive and apply | Train (server only) |
+| Digital twin map (`digital_twin`) | Builds one 3D map from all chosen fixed cameras in its own window; the other sources on the same row (robots, drones, other cameras) are shown on it with position and path (experimental) | | RealSense depth; Depth Anything 3 for the 360 camera; ALIKED, LightGlue for robot position |
+| Scene analysis (`vlm`) | Describes the latest frame of each chosen source in text (people, obstacles, hazards). The launcher opens one window and results go to `vlm_stream:<source>` | | Qwen3-VL-2B ([`vision/vlm_describe.py`](vision/vlm_describe.py)) |
 
-Motion control, emergency stop, sensor collection, SLAM, VLM, motion
-forecasting, path planning and multi-robot assignment have placement rules
+The launcher feature list shows only features that actually run. Motion
+control, emergency stop, sensor collection, SLAM, motion forecasting, path
+planning, multi-robot assignment and motion execution have placement rules
 (where they must run) but no executor yet ("contract only" in the registry).
-An executor attached later is placed by the same rules.
+An executor attached later is placed by the same rules and then appears in
+the list. Model download and update live in the launcher model tab and
+`tools/fetch_models.py`; per-target training is `vision/train_custom_pe.py`.
 
 #### Target detection and evidence cards
 
@@ -397,7 +401,7 @@ at install time. Licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md
 | Depth estimation, 360 camera map | Depth Anything 3 (ByteDance Seed), UniDepth | <https://github.com/ByteDance-Seed/Depth-Anything-3>, <https://github.com/lpiccinelli-eth/UniDepth> |
 | River debris detection (aerial depth) | AerialMetric (MoGe-2) | <https://github.com/kuieless/AerialMetric> |
 | Re-identification | LightGlue, SuperPoint (ETH CVG) | <https://github.com/cvg/LightGlue> |
-| Cue explanation (optional) | Qwen3-VL | <https://github.com/QwenLM/Qwen3-VL> |
+| Scene analysis | Qwen3-VL | <https://github.com/QwenLM/Qwen3-VL> |
 | Path suggestion | TwinLiteNet+, CityWalker (external feature packs) | <https://github.com/chequanghuy/TwinLiteNetPlus>, <https://github.com/ai4ce/CityWalker> |
 | Robot localization (experimental) | ALIKED, LightGlue | <https://github.com/Shiaoming/ALIKED>, <https://github.com/cvg/LightGlue> |
 | RealSense depth | Intel RealSense SDK | <https://github.com/IntelRealSense/librealsense> |
@@ -510,6 +514,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -STA -Command "$env:DS_LAUNCHER_SE
 
 #### Digital twin map
 
+Pick "디지털 트윈 지도" (digital twin map) on the launcher's features tab and
+tick the fixed cameras (`cam360`, `realsense`); running opens one 3D window
+that builds a single map. The first fixed camera (`cam360` if chosen) sets the
+map frame; the others are placed on that map by feature matching and add
+their points to it ([`ds_resources/twin/multi.py`](ds_resources/twin/multi.py)).
+If automatic placement does not hold, write the pose (4×4) in
+`config/twin_poses.json`. The other sources on the row (robots, drones, other
+cameras) are shown on the map with position and path (experimental). Camera
+models come from the `camera` entry in `config/robots*.json` (Go1 is a
+fisheye); without one a 90° pinhole is assumed. The launcher
+side is [`tools/launcher/parts/75_twin.ps1`](tools/launcher/parts/75_twin.ps1)
+and localization is [`ds_resources/twin/localize.py`](ds_resources/twin/localize.py).
+The 3D window needs `requirements/twin-viewer.txt` and robot position needs
+`requirements/twin-match.txt`, each in its own venv (`.venvs/twin`,
+`.venvs/match`). A RealSense map needs the depth sender on pi6
+(`realsense_work/rs_capture.py --serve 8092`).
+
 Each fixed camera is one provider
 ([`ds_resources/twin/providers/`](ds_resources/twin/providers/)) writing the
 same map contract (`twin_stream`)
@@ -528,6 +549,7 @@ same map contract (`twin_stream`)
 | Pi tasks do not start | `kubectl get pods -A`, [`orchestrator/cluster/smoke_test.sh`](orchestrator/cluster/smoke_test.sh) | Nodes Ready? Image present in the private registry (:5000)? |
 | External feature pack not running | `state/logs/cpu-<feature>.device@<source>-*.log`, Redis `ext_telemetry:<pack>:<source>` | Run one frame with `extensions test <pack>` |
 | "라이선스 동의가 필요합니다" (license consent needed) | `licenses` in `extensions check <pack> --json` | Check the terms, then `install --accept-license` or the launcher's consent dialog |
+| Twin map "깊이 송출을 켜지 못함" (depth sender failed) | Last line of the twin window, `/tmp/ds_rgbd_serve.log` on the Pi | The runner starts the RealSense depth sender (`realsense_work/rs_capture.py --serve 8092`) over an SSH key. Without a key, start it on the Pi (`DS_PI_USER` sets the user) |
 | 3D window does not open | Is there `.venvs/twin/`? | Install `requirements/twin-viewer.txt` separately, or drop `--viewer` to build the map only |
 | Launcher seems stuck | `/tmp/ds_launcher/*.pid`, the last lines of each window (data server, orchestrator) | Reopen the launcher; it picks up what is running |
 

@@ -698,17 +698,18 @@ functions:
           tracker: {label: 추적기, label_en: tracker, needs: [track], default: botsort}
 
   multi_cam_track:
-    note: 다중 카메라 Tracking — 기기가 특징을 뽑고 서버가 카메라 사이 객체를 잇는다. 실행체 없음 — 계약만
+    note: 다중 카메라 Tracking — 서버 비전 프로세스가 물체 추적 위에서 소스 묶음의 트랙을 잇는다(재식별 범위 소스 묶음). 기기 특징 추출은 계약만
     # = 물체 추적(object_track) + 소스 묶음 재식별 (reid scope: group). 서버 갤러리는 vision/reid_gallery.py
     produces: [identities]
     consumes: [tracks]
     params:
       group_sources: {kind: sources, min: 2, label: 이을 소스 묶음, label_en: source group}
-    pattern: split
+    pattern: cascade
     criticality: mission
     trigger: on_activity
     stages:
       device:
+        optional: true
         needs: {sensors: [camera], cores: 1.0}
         deadline_ms: 200
         frame_kb: 120
@@ -740,7 +741,7 @@ functions:
 
   reid:
     options: [targeted]
-    note: 재식별 — 기기가 경량 임베딩을 보내고 서버가 유사도 · 증거를 융합한다
+    note: 재식별 — 서버가 유사도 · 증거를 융합한다(물체 추적 위에서 돈다). 기기 경량 임베딩은 계약만
     produces: [identities]
     consumes: [detections]
     params:
@@ -749,11 +750,12 @@ functions:
       scope: {kind: choice, choices: [source, group], default: source, labels: {source: 소스 안, group: 소스 묶음},
               labels_en: {source: within source, group: source group}, label: 재식별 범위, label_en: re-id scope}
       group_sources: {kind: sources, min: 2, when: {scope: group}, label: 소스 묶음, label_en: source group}
-    pattern: split
+    pattern: cascade
     criticality: mission
     trigger: on_request
     stages:
       device:
+        optional: true
         needs: {sensors: [camera], cores: 1.0}
         deadline_ms: 500
         frame_kb: 120
@@ -786,7 +788,6 @@ functions:
                      choices: [mobileclip_s0_cpu], default: mobileclip_s0_cpu}
 
   anomaly_detect:
-    options: [yoloe]
     note: 이상 탐지 — 기기가 1차로 감지하고 서버가 검증한다. 실행체 없음 — 계약만
     pattern: cascade
     criticality: mission
@@ -849,7 +850,7 @@ functions:
         command: null
 
   vlm:
-    note: 상황 분석(VLM) — 상황 분석은 서버 전용. 기기 경량 판은 선택이다. 실행체 없음 — 계약만
+    note: 상황 분석(VLM) — 고른 소스의 최근 장을 Qwen3-VL 로 글로 적는다(서버 전용, GPU 약 4.5 GB). 런처가 vision/vlm_describe.py 창을 띄운다(부품 76_vlm). 결과는 Redis vlm_stream:<소스>. 기기 경량 판은 계약만
     produces: [scene_text]
     pattern: server_only
     criticality: best_effort
@@ -876,17 +877,19 @@ functions:
         roles: [gpu]
         image: null
         command: null
+        local_command: [python, vision/vlm_describe.py]
         slots:
           model: {label: VLM, label_en: VLM, needs: [vlm]}
 
   grounding_explain:
     options: [targeted]
     note: 근거 설명 — 기기가 측정값 · 특징을 뽑고 서버가 증거를 모아 자연어로 적는다
-    pattern: split
+    pattern: cascade
     criticality: best_effort
     trigger: on_request
     stages:
       device:
+        optional: true
         needs: {sensors: [camera], cores: 0.5}
         deadline_ms: 500
         frame_kb: 120
@@ -1049,19 +1052,11 @@ functions:
         command: null
 
   digital_twin:
-    note: 디지털 트윈 — 기기가 관측을 발행하고 서버가 전역 상태를 들고 있다. 실행체 없음 — 계약만
-    pattern: split
+    note: 디지털 트윈 지도 — 고정 카메라(RealSense 깊이, 360 카메라와 깊이 모델)로 방의 3D 지도를 만들어 새 창에 보여 준다. 같은 줄에 고른 로봇 소스는 지도 위에 위치와 지나온 길을 표시한다(실험). 런처가 고정 카메라마다 ds_resources.twin 러너를 띄운다(부품 75_twin)
+    pattern: server_only
     criticality: best_effort
     trigger: periodic
     stages:
-      device:
-        egress_kb: 1
-        deadline_ms: 1000
-        cpu_m: 300
-        mem_mb: 192
-        roles: [robot, sensor, small, gpu]
-        image: null
-        command: null
       server:
         pin: server
         egress_kb: 20
@@ -1071,9 +1066,11 @@ functions:
         roles: [gpu]
         image: null
         command: null
+        local_command: [python, -m, ds_resources.twin, run]
 
   model_train:
     note: 모델 학습 — 서버 전용. 기기 학습은 금지다(forbid device) — 제어와 다투고 발열로 throttle 된다
+    launcher: false               # 대상별 학습은 vision/train_custom_pe.py 를 직접 (대상 · 데이터를 받아야 한다)
     pattern: server_only
     criticality: best_effort
     trigger: on_request
@@ -1093,6 +1090,7 @@ functions:
 
   model_update:
     note: 모델 업데이트 — 서버가 버전을 쥐고 기기가 받아서 적용한다
+    launcher: false               # 모델 받기 · 갱신은 런처 모델 탭과 tools/fetch_models.py 가 맡는다
     pattern: pipeline
     criticality: mission
     trigger: on_request

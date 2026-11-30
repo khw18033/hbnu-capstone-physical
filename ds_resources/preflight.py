@@ -187,6 +187,29 @@ def _slot_choices(funcs, reg=None):
     return out
 
 
+def _ext_capabilities():
+    """외부 기능 팩이 제공하는 기능 이름들 — 설치한 팩과 저장소에 함께 든 팩(extensions/*/manifest.yaml, 설치하면 된다).
+    공급할 팩이 하나도 없는 extension 기능(예: 이동 실행)은 실행체가 없다고 본다"""
+    caps = set()
+    try:
+        import yaml
+        from ds_resources import extensions as ext
+        paths = [ext.pack_dir(pid) / "manifest.yaml" for pid in ext.pack_ids()]
+        paths += sorted((Path(__file__).resolve().parents[1] / "extensions").glob("*/manifest.yaml"))
+        for mp in paths:
+            if mp.parent.name.startswith("_"):
+                continue
+            try:
+                cap = (yaml.safe_load(mp.read_text(encoding="utf-8")) or {}).get("capability")
+            except Exception:  # noqa: BLE001 — 깨진 팩 하나는 건너뛴다
+                continue
+            if cap:
+                caps.add(str(cap))
+    except Exception:  # noqa: BLE001 — 팩 구조를 못 읽으면 extension 기능은 실행체 없음
+        pass
+    return caps
+
+
 def features(mach, funcs, catalog=None, dest=None, reg=None):
     """기능마다 된다 · 안 된다 · 왜 · 어떻게.
 
@@ -204,6 +227,7 @@ def features(mach, funcs, catalog=None, dest=None, reg=None):
             reg = fnc._registry(None)
         except Exception:  # noqa: BLE001 — 못 읽으면 묶음은 보지 않는다
             reg = None
+    ext_caps = _ext_capabilities()
     rows = []
     for name, g in sorted(funcs.items()):
         opts = list(g.get("options") or [])
@@ -268,8 +292,18 @@ def features(mach, funcs, catalog=None, dest=None, reg=None):
             needs.append("kubectl")
         # 4) 실행체가 아직 없는 계약
         # 모델 선택지(options)가 있는 기능은 GPU Executor 가 비전 프로세스로 띄운다 — image · command 가 없어도 돈다
-        runnable = bool(opts) or bool(slot_ok) or any(s.get("image") or s.get("command") or s.get("local_command")
-                                                      for s in g["stages"].values())
+        # 외부 기능 팩(extension)이 맡는 단계도 실행체다. 서버 단계의 역할 슬롯(추적기 등)은 비전 프로세스가 돌린다 —
+        # 단 꼭 있어야 하는 기기 단계에 실행체가 없으면(계약만) 서버 슬롯만으로는 돌지 않는다
+        def _exe(s):
+            if s.get("extension"):
+                return name in ext_caps
+            return s.get("image") or s.get("command") or s.get("local_command")
+        dev_ok = all(_exe(s) or s.get("optional") for side, s in g["stages"].items() if side != "server")
+        slot_srv = dev_ok and any(ch for (fn2, side2, _r), (_sl, ch) in slot_ch.items()
+                                  if fn2 == name and side2 == "server")
+        runnable = bool(opts) or bool(slot_ok) or slot_srv or any(_exe(s) for s in g["stages"].values())
+        if g.get("launcher") is False:                    # 런처 목록 밖 — 모델 탭 · 도구로 쓴다
+            runnable = False
         rows.append({"key": name, "shown": name, "pattern": g["pattern"], "criticality": g["criticality"],
                      "options": opts, "usable": bool(usable), "runnable": bool(runnable),
                      "why": " / ".join(why), "needs": sorted(set(needs)),

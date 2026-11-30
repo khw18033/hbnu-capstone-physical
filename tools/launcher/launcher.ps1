@@ -445,7 +445,7 @@ $FnName = @{
     sensor_collect     = @{ ko = "센서 수집";            en = "Sensor collection";        why_ko = "센서 값을 읽어 보낸다";                 why_en = "read and send sensor values" }
     resource_status    = @{ ko = "자원 상태";            en = "Resource status";          why_ko = "기기가 얼마나 바쁜지 알린다";           why_en = "report how busy each device is" }
     multi_robot_assign = @{ ko = "로봇 임무 배정";       en = "Robot task assignment";    why_ko = "어느 로봇이 무엇을 할지 나눈다";        why_en = "split the work between robots" }
-    digital_twin       = @{ ko = "디지털 트윈";          en = "Digital twin";             why_ko = "현장을 화면 속 모형으로 맞춘다";        why_en = "mirror the site in a model" }
+    digital_twin       = @{ ko = "디지털 트윈 지도";     en = "Digital twin map";         why_ko = "고정 카메라로 3D 지도를 만든다 · 로봇 위치(실험)"; why_en = "3D map from a fixed camera · robot position (experimental)" }
     grounding_explain  = @{ ko = "근거 설명";            en = "Grounding explanation";    why_ko = "왜 그렇게 판정했는지 글로 적는다";      why_en = "write down why it decided so" }
     vlm                = @{ ko = "상황 분석 (VLM)";      en = "Scene analysis (VLM)";     why_ko = "장면 전체를 말로 풀어 본다";            why_en = "describe the whole scene" }
     camera_calibration = @{ ko = "카메라 보정";          en = "Camera calibration";       why_ko = "렌즈와 자세 값을 맞춘다";               why_en = "fix the lens and pose values" }
@@ -3354,6 +3354,8 @@ function Load-Functions {
     $pj = From-Json $pre
     Part-Hook "PreflightResult" @($pj)                 # 시작 점검 배너가 같은 결과를 쓴다(두 번 돌리지 않게)
     foreach ($f in @($pj.features)) { $script:FnWhy[$f.key] = [pscustomobject]@{ usable = $f.usable; runnable = $f.runnable; why = $f.why; how = $f.how } }
+    # 실행체가 없는 기능(계약만 · 런처 밖)은 목록에 내지 않는다 — 고를 수 있는 것은 실제로 도는 것뿐이다
+    $all = @($all | Where-Object { $e = $script:FnWhy[$_]; $null -eq $e -or $null -eq $e.runnable -or [bool]$e.runnable })
     # 순서: 지금 돌릴 수 있는 것(실행체 · 모델이 있다) → 쓸 수는 있으나 계약만 있는 것 → 못 쓰는 것. 같은 묶음 안은 이름순
     # 가장 자주 쓰는 기능(FnPinned)은 쓸 수 있으면 맨 위에 고정한다 (2026-11-27)
     $script:FnList = @($all | Sort-Object @{ Expression = { Fn-Pin $_ } }, @{ Expression = { Fn-Rank $_ } }, @{ Expression = { $_ } })
@@ -3575,7 +3577,9 @@ function Build-Profile {
         $devs = @{}
         foreach ($dv in @(Targeted-Sources)) {
             $mine = @($all | Where-Object { @(Target-Devices $_) -contains $dv })
-            if ($mine.Count -lt $all.Count) { $devs[$dv] = @{ models = @{ targeted = @{ targets = @($mine) } } } }
+            # 맡은 대상이 하나도 없는 기기(예: 대상별 기기를 고른 뒤 새로 켠 소스)는 전부를 맡긴다 —
+            # 빈 목록을 보내면 그 기기는 기능을 켜 놓고 아무것도 찾지 않는다
+            if ($mine.Count -gt 0 -and $mine.Count -lt $all.Count) { $devs[$dv] = @{ models = @{ targeted = @{ targets = @($mine) } } } }
         }
         if ($devs.Count) { $prof.devices = $devs }
     }
@@ -3716,6 +3720,8 @@ function Show-Plan {
     [void][System.Windows.Forms.MessageBox]::Show($txt, (L "b_plan"))
 }
 function Start-Vision($cfg) {
+    Part-Hook "TwinStart" @($cfg)                      # 디지털 트윈 지도 창 (부품 75_twin) — 고른 고정 카메라마다
+    Part-Hook "VlmStart" @($cfg)                       # 상황 분석(VLM) 창 (부품 76_vlm)
     $mods = Chosen-Models
     if ($orchOn.Checked) {
         $env = "HF_HUB_OFFLINE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True"
@@ -3744,9 +3750,9 @@ function Start-Vision($cfg) {
         if ($groups -gt 1) { Start-Sleep -Seconds 3 }
     }
 }
-function Vision-Names { return @(Running-Names | Where-Object { $_ -like "ds_vision_*" }) }
+function Vision-Names { return @(Running-Names | Where-Object { $_ -like "ds_vision_*" -or $_ -like "ds_twin*" -or $_ -like "ds_vlm*" }) }
 function Mine-Names {
-    return @(Running-Names | Where-Object { $_ -eq "ds_server" -or $_ -eq "ds_slice" -or $_ -like "ds_vision_*" })
+    return @(Running-Names | Where-Object { $_ -eq "ds_server" -or $_ -eq "ds_slice" -or $_ -like "ds_vision_*" -or $_ -like "ds_twin*" -or $_ -like "ds_vlm*" })
 }
 
 function Stop-All {
@@ -4306,6 +4312,7 @@ function Scenario-Run($path) {
     $orchOn.Checked = ($sc.orchestrate -ne $false)
     foreach ($n in $Sources) { if ($srcChecks[$n]) { $srcChecks[$n].Checked = (@($sc.sources) -contains $n) } }
     $visOn.Checked = $true
+    if ($sc.only_functions) { $script:FnSrc.Clear(); $script:FnModel.Clear(); $script:TargetDev = @{} }   # 저장된 선택은 빼고 이 시나리오 것만
     foreach ($f in @($sc.functions)) { Pick-Function $f.fn $f.model @($f.sources) }
     if ($sc.targets) { foreach ($n in (Target-Names)) { if ($script:TargetChecks[$n]) { $script:TargetChecks[$n].Checked = (@($sc.targets) -contains $n) } } }
     if ($null -ne $sc.distance) { $distOn.Checked = [bool]$sc.distance }

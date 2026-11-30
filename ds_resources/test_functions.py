@@ -25,19 +25,19 @@ TABLE = {
     "depth_estimate": ("cascade", "mission"),
     "single_cam_track": ("device_only", "mission"),
     "object_track": ("cascade", "mission"),               # 2026-11-27 물체 추적 — 서버 비전 프로세스 안에서 실제로 돈다
-    "multi_cam_track": ("split", "mission"),
-    "reid": ("split", "mission"),
+    "multi_cam_track": ("cascade", "mission"),
+    "reid": ("cascade", "mission"),
     "anomaly_detect": ("cascade", "mission"),
     "slam": ("split", "mission"),
     "vlm": ("server_only", "best_effort"),
-    "grounding_explain": ("split", "best_effort"),
+    "grounding_explain": ("cascade", "best_effort"),
     "motion_forecast": ("cascade", "mission"),
     "local_avoidance": ("resident", "safety"),            # 경로 계획 ①
     "global_path_plan": ("server_only", "mission"),       # 경로 계획 ②
     "nav_suggest": ("cascade", "best_effort"),            # 자율주행 ① 경로 권고 (2026-11-30, 외부 팩 Provider)
     "nav_drive": ("server_only", "mission"),              # 자율주행 ② 이동 실행 — locomotion 로봇 · 사람 승인
     "multi_robot_assign": ("server_only", "mission"),
-    "digital_twin": ("split", "best_effort"),
+    "digital_twin": ("server_only", "best_effort"),      # 지도는 서버가 고정 카메라 영상으로 만든다
     "model_train": ("server_only", "best_effort"),
     "model_update": ("pipeline", "mission"),
     "resource_status": ("pipeline", "mission"),
@@ -191,7 +191,8 @@ def test_table_stage_sides():
     assert set(f["global_path_plan"]["stages"]) == {"server"}
     assert set(f["model_train"]["stages"]) == {"server"} and f["model_train"]["forbid"] == ["device"]
     assert all(set(f[n]["stages"]) == {"device", "server"} for n in
-               ("object_detect", "multi_cam_track", "reid", "slam", "digital_twin"))
+               ("object_detect", "multi_cam_track", "reid", "slam"))
+    assert set(f["digital_twin"]["stages"]) == {"server"}
 
 
 def test_declared_details_that_the_table_asked_for():
@@ -271,9 +272,9 @@ def test_pairs_cascade_loses_quality_without_the_device_stage():
 
 def test_pairs_split_is_refused_when_one_side_is_missing():
     f = F.load()
-    stages, _, _ = F.expand(f, ["reid"])
+    stages, _, _ = F.expand(f, ["slam"])
     for keep in ("device", "server"):
-        v = F.pairs(stages, [(("reid"), keep)])["reid"]
+        v = F.pairs(stages, [("slam", keep)])["slam"]
         assert v["verdict"] == "rejected" and "거절" in v["reason"]
 
 
@@ -284,18 +285,18 @@ def test_pairs_rejects_when_nothing_is_placed():
 
 def test_pairs_accepts_stage_dicts_or_pairs_and_judges_every_pattern():
     f = F.load()
-    stages, _, _ = F.expand(f, ["object_detect", "reid", "vlm", "global_path_plan"])
+    stages, _, _ = F.expand(f, ["object_detect", "slam", "vlm", "global_path_plan"])
     only_server = [(s["function"], s["stage"]) for s in stages if s["stage"] == "server"]
     by_pair = F.pairs(stages, only_server)
     by_dict = F.pairs(stages, [s for s in stages if s["stage"] == "server"])
     assert by_pair == by_dict
     assert {k: v["verdict"] for k, v in by_pair.items()} == {
         "object_detect": "degraded",        # cascade — 기기 단계가 optional
-        "reid": "rejected",                 # split — 한쪽이 없으면 기능 거절
+        "slam": "rejected",                 # split — 한쪽이 없으면 기능 거절
         "vlm": "degraded",                  # server_only — 기기 단계는 선택적 경량
         "global_path_plan": "ok"}           # 서버 단계만 선언했고 그것이 놓였다
     with pytest.raises(ValueError):
-        F.pairs(stages, ["reid"])
+        F.pairs(stages, ["slam"])
 
 
 # ---------------------------------------------------------------- 옛 cpu_tasks 별칭

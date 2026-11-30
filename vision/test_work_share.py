@@ -181,3 +181,10 @@ def test_reid_step_scope_source_and_group_outbox():
     doc = json.loads(fields["result"])
     assert doc["group"] == "a2+pi12" and doc["items"][0]["track_id"] == 3
     assert rec["identity"]["gallery"] == "vision/reid_gallery.py"
+
+
+def test_reid_or_multi_cam_track_alone_turns_tracking_on():
+    """재식별 · 다중 카메라 추적은 트랙 위에서 돈다 — 그것만 골라도 추적이 켜진다"""
+    for fn in ("reid", "multi_cam_track"):
+        r = ot.resolve({"function_params": {fn: {"scope": "group"}}}, ["yoloe"])
+        assert r is not None and r["model"] == "yoloe" and r["tracker"] == "botsort", fn

@@ -363,6 +363,7 @@ class Controller:
 
         기기 단계마다
           executor  pod | local | none (functions.executor) — none 이면 배치가 놓지 않는다(optional 이면 품질만 낮춤)
+                    실행체가 애초에 없는(계약만) optional 기기 단계는 빼서 배치표에 「못 함」으로 남기지 않는다
                     pods 가 거짓(k3s · CPU 실행기가 없음)이면 파드를 띄울 곳이 없다 — local_command 가 있으면 local,
                     없으면 none
           요청량    슬롯에 고른 모델의 메모리 × MODEL_MEM_FACTOR (functions.size_stage, 근거 request_basis)
@@ -379,6 +380,8 @@ class Controller:
             if st.get("stage") != "device":
                 out.append(st)
                 continue
+            if st.get("optional") and not any(st.get(k) for k in ("image", "command", "local_command")):
+                continue                                # 계약만 있는 선택 기기 단계 — 서버 단계만으로 온전히 돈다
             picks = ((filled or {}).get(st["function"]) or {}).get("device") or {}
             kind, why = fnc.executor(st, picks)
             if kind == "pod" and not pods:

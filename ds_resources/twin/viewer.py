@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -104,6 +105,27 @@ def _log_blocks(rr, state, keys, reset):
         rr.log("map/%s/blocks/%d_%d_%d" % ((src,) + tuple(key)), rr.Points3D(xyz, colors=rgb, radii=radius))
 
 
+ROBOT_COLORS = [[255, 140, 0], [0, 190, 255], [255, 60, 160], [120, 220, 60]]
+
+
+def _log_robot(rr, msg, colors):
+    """kind "robot_pose" (실험) — 로봇 위치(점) · 시선(화살표) · 지나온 길(선)"""
+    name = str(msg.get("source") or "robot")
+    pose = msg.get("pose") or {}
+    xyz = pose.get("xyz")
+    if not xyz:
+        return
+    c = colors.setdefault(name, ROBOT_COLORS[len(colors) % len(ROBOT_COLORS)])
+    yaw = math.radians(float(pose.get("yaw_deg") or 0.0))
+    base = "map/robots/%s" % name
+    rr.log(base + "/position", rr.Points3D([xyz], colors=[c], radii=0.08, labels=[name]))
+    rr.log(base + "/heading", rr.Arrows3D(origins=[xyz], vectors=[[0.6 * math.cos(yaw), 0.6 * math.sin(yaw), 0.0]],
+                                          colors=[c]))
+    trail = msg.get("trail") or []
+    if len(trail) >= 2:
+        rr.log(base + "/path", rr.LineStrips3D([trail], colors=[c], radii=0.015))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m ds_resources.twin.viewer")
     ap.add_argument("--stream", default="twin_stream:zoneA")
@@ -114,6 +136,10 @@ def main(argv=None):
     ap.add_argument("--once", action="store_true", help="지금 스트림에 있는 것만 그리고 끝")
     ap.add_argument("--idle-exit", type=float, default=0, help="이 초 동안 새 메시지가 없으면 끝 (0 = 계속)")
     a = ap.parse_args(argv)
+    # rerun 창 실행 파일은 이 파이썬 옆(venv 의 bin)에 깔린다 — venv 를 켜지 않고 부르면 PATH 에 없어 창이 안 뜬다
+    bindir = os.path.dirname(sys.executable)
+    if bindir not in os.environ.get("PATH", "").split(os.pathsep):
+        os.environ["PATH"] = bindir + os.pathsep + os.environ.get("PATH", "")
     try:
         import rerun as rr
     except ImportError:
@@ -133,6 +159,7 @@ def main(argv=None):
     _floor_grid(rr)
 
     state = MapState()
+    robot_colors = {}
     last = find_start(r, a.stream)
     first = True
     idle_since = time.time()
@@ -150,6 +177,10 @@ def main(argv=None):
                 try:
                     msg = json.loads(fields.get(b"data") or fields.get("data"))
                 except (TypeError, ValueError):
+                    continue
+                if msg.get("kind") == "robot_pose":            # 지도 메시지가 아니다 — 따로 그린다
+                    _log_robot(rr, msg, robot_colors)
+                    got += 1
                     continue
                 keys, reset = state.apply(msg)
                 rr.set_time("seq", sequence=state.seq)

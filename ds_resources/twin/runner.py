@@ -100,6 +100,7 @@ def run(args, log=print):
         stop["v"] = True
     try:
         signal.signal(signal.SIGTERM, _sig)
+        signal.signal(signal.SIGINT, _sig)               # Ctrl+C · 런처 끄기 — 지금 장까지 지도를 마무리하고 끝낸다
     except ValueError:                                   # 시험에서 다른 스레드로 부를 때
         pass
 
@@ -108,6 +109,9 @@ def run(args, log=print):
         frames = sources.replay(args.replay, limit=args.limit)
     elif args.live:
         url = sources.resolve_live(args.source)
+        if sources.ensure_live(url, log=log):           # 꺼져 있던 깊이 송출을 켰다 — 끝날 때 끈다
+            import atexit
+            atexit.register(sources.stop_started)
         calib = sources.live_calib(url)
         frames = sources.live(url, fps=args.fps or 5.0, stop=lambda: stop["v"])
     else:
@@ -131,6 +135,21 @@ def run(args, log=print):
     tmap = TwinMap(voxel_m=args.voxel, zone=args.zone, map_id=args.map_id,
                    min_hits=1 if fusion != "none" else args.min_hits, max_range_m=args.max_range)
     pub = Publisher(args.redis, args.zone, source, log=log)
+    loc = None                       # 위치 특정 (실험) — 로봇(--localize 이름=주소 …)과 둘째 이후 고정 카메라(--also)
+    extras = []
+    if getattr(args, "also", None):
+        from ds_resources.twin import multi
+        for spec in args.also:
+            ex = multi.ExtraCamera(spec, log=log)
+            ex.start()
+            extras.append(ex)
+    if getattr(args, "localize", None) or extras:
+        from ds_resources.twin import localize as lz
+        robots = dict(x.split("=", 1) for x in (args.localize or []) if "=" in x)
+        loc = lz.RobotLocalizer(robots, publish=lambda m: pub.send(dict(m, zone=args.zone, map_id=tmap.map_id)),
+                                log=log, every_s=getattr(args, "localize_every", 1.0))
+    extra_at = [0.0]
+    kf_at = [0.0]
     out = args.out
     if out:
         os.makedirs(out, exist_ok=True)
@@ -173,17 +192,55 @@ def run(args, log=print):
                              provider=prov.name, ts_ms=ts)
         log("바닥 정합: 카메라 높이 %.3f m · 인라이어 %.1f%% · 장 %d" % (d, ratio * 100, n_used))
 
+    def refresh_keyframes(frame):
+        """로봇 위치 특정용 지도 키프레임을 가끔 새로 만든다 (지도 쪽 장이 바뀌므로)"""
+        nonlocal loc
+        if loc is None or T_map_rig is None or time.time() - kf_at[0] < getattr(args, "keyframe_every", 30.0):
+            return
+        kf_at[0] = time.time()
+        from ds_resources.twin import localize as lz
+        from ds_resources.twin import register as rg
+        groups = [(lz.views_of(prov, frame), T_map_rig)] + [(ex.views(), ex.T) for ex in extras if ex.T is not None]
+        try:
+            n = loc.set_keyframes(groups)
+        except rg.MatchUnavailable as e:
+            log("위치 특정을 끈다 (로봇 위치 · 둘째 카메라 자동 정합) — %s" % e)
+            loc = None
+            return
+        if n and loc.thread is None and loc.robots:
+            loc.start()
+            log("로봇 위치 특정 시작 (실험): %s · 지도 키프레임 %d" % (", ".join(loc.robots), n))
+
+    def step_extras():
+        """둘째 이후 고정 카메라 — 자세를 찾거나 점을 더한다 (가끔)"""
+        if not extras or T_map_rig is None or loc is None or time.time() - extra_at[0] < getattr(args, "also_every", 3.0):
+            return
+        extra_at[0] = time.time()
+        for ex in extras:
+            try:
+                was = ex.T is None
+                ex.step(tmap, loc)
+                if was and ex.T is not None:
+                    kf_at[0] = 0.0                     # 놓였으면 그 카메라 장도 키프레임에 넣는다
+            except Exception as e:  # noqa: BLE001 — 한 카메라 문제로 지도가 멈추지 않게
+                log("%s: %s" % (ex.name, e))
+
     def rebuild():
         """융합한 깊이 한 장으로 지도를 새로 짓고 snapshot 을 낸다."""
         t1 = time.time()
-        parts = prov.points(dict(last_frame, depth_m=fuser.fused()))
+        fused_frame = dict(last_frame, depth_m=fuser.fused())
+        parts = prov.points(fused_frame)
         if T_map_rig is None:
             set_floor([geometry.transform(np.asarray(T), p) for p, _, T in parts], fuser.n, last_frame["ts_ms"])
         tmap.clear()
         integrate(parts, last_frame["ts_ms"])
         fuse_ms.append((time.time() - t1) * 1000)
         growth.append([n_frames, tmap.count()])
+        for ex in extras:
+            ex.reintegrate(tmap)                       # 지도를 새로 지었으니 다른 고정 카메라의 점도 다시
         publish("snapshot")
+        refresh_keyframes(fused_frame)
+        step_extras()
 
     for frame in frames:
         if stop["v"]:
@@ -223,6 +280,8 @@ def run(args, log=print):
                 pending = []
         else:
             integrate(parts, frame["ts_ms"])
+            refresh_keyframes(frame)
+            step_extras()
         n_frames += 1
         dt = (time.time() - t0) * 1000
         proc_ms.append(dt)
@@ -250,6 +309,10 @@ def run(args, log=print):
         if T_map_rig is not None:
             publish("snapshot")
 
+    if loc is not None:
+        loc.close()
+    for ex in extras:
+        ex.close()
     st = tmap.stats()
     wall = time.time() - t_start
     summary = {"provider": prov.name, "source": source, "zone": args.zone, "map_id": tmap.map_id,
@@ -262,7 +325,11 @@ def run(args, log=print):
                "proc_ms_mean": round(float(np.mean(proc_ms)), 1) if proc_ms else None,
                "proc_ms_p95": round(float(np.percentile(proc_ms, 95)), 1) if proc_ms else None,
                "wall_s": round(wall, 2), "floor": floor, "voxel_growth": growth[::max(1, len(growth) // 30)] + growth[-1:],
-               "redis": {"stream": stream_key(args.zone), "messages": pub.sent, "bytes": pub.bytes} if pub.r else None}
+               "redis": {"stream": stream_key(args.zone), "messages": pub.sent, "bytes": pub.bytes} if pub.r else None,
+               "localize": loc.stats if loc is not None else None,
+               "extra_cameras": {ex.name: {"placed": ex.T is not None, "method": ex.method,
+                                           "T_map_rig": np.round(ex.T, 5).tolist() if ex.T is not None else None}
+                                 for ex in extras}}
     if out:
         summary["ply_points"] = tmap.to_ply(os.path.join(out, "map.ply"))
         with open(os.path.join(out, "summary.json"), "w") as f:
@@ -292,6 +359,13 @@ def build_parser():
     r.add_argument("--fusion", choices=["auto", "median", "ema", "none"], default="auto",
                    help="고정 카메라 시간 융합: auto = 녹화본 median · 실시간 ema, none = 장마다 점을 쌓는 예전 방식")
     r.add_argument("--fuse-every", type=float, default=2.0, help="융합: 지도를 새로 지어 snapshot 을 내는 간격(초)")
+    r.add_argument("--localize", nargs="*", metavar="이름=주소",
+                   help="(실험) 지도 위에 위치를 낼 로봇과 그 최근 장 주소, 예) ep-001=http://127.0.0.1:10004/frame")
+    r.add_argument("--also", nargs="*", metavar="provider=소스",
+                   help="같은 지도에 더할 고정 카메라, 예) realsense_depth=realsense mono360_depth=http://127.0.0.1:10001/stream")
+    r.add_argument("--also-every", type=float, default=3.0, help="더한 고정 카메라를 처리하는 간격(초)")
+    r.add_argument("--localize-every", type=float, default=1.0, help="로봇 위치 특정 간격(초)")
+    r.add_argument("--keyframe-every", type=float, default=30.0, help="위치 특정용 지도 키프레임을 새로 만드는 간격(초)")
     r.add_argument("--fuse-window", type=int, default=48, help="median 융합이 쥐는 장 수 (저수지 표본)")
     r.add_argument("--grazing-deg", type=float, default=84.0,
                    help="융합: 시선과 이 각보다 벌어진 면의 화소를 버린다 (0 = 끔)")

@@ -582,3 +582,9 @@ def test_a_profile_that_fails_for_non_overlay_reasons_still_draws(saved_run, tmp
     assert res["warn"] and "재식별" in res["warn"][0]
     a, b = vi.cv2.imread(plain["overlay"]), vi.cv2.imread(res["overlay"])
     assert not vi.np.array_equal(a, b)                     # 라벨에서 신뢰도를 뺀 선택이 그림에 들어갔다
+
+
+def test_launcher_default_preview_is_the_bundled_sample(tmp_path):
+    """런처 기본 미리보기는 저장소에 든 표본 장(README 그림과 같은 장) — 다른 실행이 생겨도 바뀌지 않는다"""
+    r = pa.rerender(None, ["yoloe"], out=str(tmp_path), sample=True, sources=["pi12"])
+    assert r["ok"] and r["stream"] == "realsense" and r["frame"] == 909
