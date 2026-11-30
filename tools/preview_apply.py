@@ -6,6 +6,13 @@
     venv/bin/python tools/preview_apply.py --image <폴더|파일> --models yoloe \
         --profile A.json --profile-b B.json --out state/preview --json
 
+저장 결과 다시 그리기 — 모델 호출 0회 (2026-11-30, 런처 3단계 오버레이가 체크마다 부른다)
+    venv/bin/python tools/preview_apply.py --rerender --run stream_data/ep-001/20261130_125542 \\
+        --model yoloe [--frame 695] --profile P.json --out /tmp/ds_rr --json
+    → {ok, overlay, ms, n, drawn, source: "cached", frame, model, run, cache: hit|miss, summary}
+    results.jsonl 한 줄 + 원본 장만으로 오버레이 설정(클래스명 · 신뢰도 · 트랙 · 거리 · 개수 · 카드 · 구역)을
+    다시 건다. 캐시 열쇠는 (결과 줄 해시, 오버레이 설정 해시). 아래 「저장 결과 다시 그리기」 머리 주석 참고.
+
 왜 있나: 런처에서 모델·가중치·파라미터·프롬프트·오버레이를 바꾸면 지금은 **실행해야** 화면이 어떻게
 달라지는지 안다. 저장된 장에 미리 걸어 결과 그림과 숫자를 내놓는다. 실시간이 아니다 — 몇 장에 한 번 돈다.
 
@@ -53,6 +60,7 @@
 import argparse
 import contextlib
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -68,6 +76,10 @@ DET_KEEP = ("label", "label_raw", "lead", "class_id", "confidence", "bbox", "tra
 
 class Bad(Exception):
     """사람에게 그대로 보여 줄 까닭"""
+
+
+class NoResults(Bad):
+    """저장된 결과가 아직 없다 — 틀린 것이 아니라 빈 상태 (런처는 「무엇을 하면 채워지는지」를 보인다)"""
 
 
 def _vision():
@@ -254,8 +266,8 @@ def pick_device(cfg, want):
     return gpu
 
 
-def build_side(name, models, config_path, profile_path, sets, gpu):
-    """설정 + 프로필 → 그 쪽의 cfg (적재는 아직 하지 않는다)"""
+def build_side(name, models, config_path, profile_path, sets, gpu, raw=None):
+    """설정 + 프로필 → 그 쪽의 cfg (적재는 아직 하지 않는다). raw 를 주면 프로필 파일 대신 그 사전을 쓴다"""
     vi, cc = _vision()
     cfg = vi.load_config(config_path)
     applied = [set_one(cfg, s) for s in sets or []]
@@ -263,14 +275,14 @@ def build_side(name, models, config_path, profile_path, sets, gpu):
         vi.check_overlay_cfg(cfg)
     except SystemExit as exc:
         raise Bad("설정 overlay 가 틀렸습니다 — %s" % _why(exc))
-    raw = {}
-    if profile_path:
+    if raw is None and profile_path:
         if not Path(profile_path).exists():
             raise Bad("프로필 파일이 없습니다: %s" % profile_path)
         try:
             raw = vi.load_profile_file(profile_path)
         except (ValueError, OSError) as exc:
             raise Bad("프로필을 읽지 못했습니다 (%s) — %s" % (profile_path, exc))
+    raw = raw or {}
     try:
         resolved = cc.resolve_profile(raw, cfg, models)
     except (cc.ProfileError, ValueError, OSError) as exc:
@@ -405,8 +417,10 @@ def side_by_side(img_a, img_b, cap_a, cap_b, gap=8):
 # ---------------------------------------------------------------- 전체
 def preview(image, models=None, out="state/preview", config=None, profile=None, sets=(),
             config_b=None, profile_b=None, sets_b=(), frames=3, recent=DEFAULT_RECENT,
-            source=None, gpu=None, make=None):
+            source=None, gpu=None, make=None, runner_cache=None):
     """저장된 그림에 설정을 걸어 본다 → JSON 사전. B 쪽을 주면 같은 그림에 둘을 돌려 견준다.
+
+    runner_cache 에 사전을 주면 적재한 실행기를 거기 남긴다 — 상주 워커(--serve)가 두 번째부터 다시 적재하지 않게.
 
     make(모델, 모델설정, 장치) 를 주면 그것으로 실행기를 만든다 (시험에서 가짜를 넣는 자리)."""
     vi, _cc = _vision()
@@ -453,7 +467,7 @@ def preview(image, models=None, out="state/preview", config=None, profile=None, 
         res["summary"] = res["why"]
         return res
 
-    cache = {}
+    cache = runner_cache if runner_cache is not None else {}
     for s in sides:
         load_runners(s, models, gpu, cache, make)
         res["sides"][s["name"]] = {"profile": s["profile"], "config": s["config"], "set": s["set"],
@@ -559,6 +573,528 @@ def summarize_all(res, models, compare):
     return out
 
 
+# ---------------------------------------------------------------- 저장 결과 다시 그리기 (모델 호출 0회, 2026-11-30)
+# 오버레이만 바꿀 때는 모델을 다시 돌릴 까닭이 없다 — 박스 · 라벨 · 신뢰도 · 트랙 · 거리 · 판정은 이미
+# stream_data/<소스>/<실행>/vision/<모델>/results.jsonl 에 있다. 그 한 줄과 원본 장(frames/)만으로
+# vision_infer 의 오버레이 그리기(detect_overlay · count_dets · model_ocfg)를 **그대로** 다시 부른다.
+#   - torch 를 부르지 않는다: 상자 색(class_color)이 ultralytics 를 거쳐 torch 를 적재한다(실측 1.4초) —
+#     같은 색표를 여기 두고 그리는 동안만 바꿔 끼운다 (시험이 ultralytics 색표와 같은지 본다).
+#   - 캐시: (결과 줄 해시, 오버레이 설정 해시) → 그림 + 곁 JSON. 맞으면 vision_infer 를 import 하지도 않는다.
+#   - 못 하는 것: 깊이 모델(depth 지도는 저장하지 않는다) · 대상/임계값/프롬프트를 바꾼 효과(결과가 바뀌니
+#     「실제로 돌려 보기」 = 모델 적재 경로). 결과에 없는 칸(예: 거리)을 켜면 그 칸은 비어 그려진다.
+RERENDER_VERSION = 1
+RERENDER_RECENT = DEFAULT_RECENT          # 장을 안 고르면 최근 이만큼의 결과 줄에서 고른다
+#: ultralytics.utils.plotting.Colors 의 색표(RGB) — class_color 와 같은 색을 torch 없이
+ULTRA_HEX = ("042AFF", "0BDBEB", "F3F3F3", "00DFB7", "111F68", "FF6FDD", "FF444F", "CCED00", "00F344", "BD00FF",
+             "00B4FF", "DD00BA", "00FFFF", "26C000", "01FFB3", "7D24FF", "7B0068", "FF1B6C", "FC6D2F", "A2FF0B")
+_ULTRA_BGR = tuple((int(h[4:6], 16), int(h[2:4], 16), int(h[0:2], 16)) for h in ULTRA_HEX)
+#: 결과(v2) 칸 → 그리기 함수가 읽는 안쪽 칸 (vision_infer.DET_RENAME 의 거꾸로)
+DET_BACK = {"bbox": "xyxy", "label": "name", "class_id": "cls", "confidence": "conf", "label_raw": "name_raw"}
+DEPTH_ONLY = ("unidepth", "moge2_aerial")
+
+
+def class_color_np(cls):
+    """vision_infer.class_color 와 같은 색 (BGR) — ultralytics · torch 없이"""
+    return _ULTRA_BGR[int(cls) % len(_ULTRA_BGR)]
+
+
+@contextlib.contextmanager
+def _light_colors(vi):
+    """그리는 동안만 class_color 를 torch 없는 것으로 — 끝나면 되돌린다(같은 프로세스의 다른 길에 남지 않게)"""
+    old = vi.class_color
+    vi.class_color = class_color_np
+    try:
+        yield
+    finally:
+        vi.class_color = old
+
+
+def _settings():
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    from ds_resources import settings
+    return settings
+
+
+def _sha(*parts):
+    import hashlib
+    h = hashlib.sha1()
+    for p in parts:
+        h.update(p if isinstance(p, bytes) else str(p).encode("utf-8"))
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def _results_of(run, model):
+    return Path(run) / "vision" / model / "results.jsonl"
+
+
+def _has_results(run, model):
+    """그 실행에 그 모델 결과가 한 줄이라도 있나 (모델을 켰다 바로 끄면 빈 파일이 남는다)"""
+    try:
+        return _results_of(run, model).stat().st_size > 0
+    except OSError:
+        return False
+
+
+def find_runs(root, models, limit=50):
+    """[(실행 폴더, 모델)] — root(stream_data 또는 그 소스 폴더) 아래에서 그 모델 결과가 있는 실행, 최근 것부터"""
+    root = Path(root)
+    out = []
+    for m in models:
+        for jl in list(root.glob("*/vision/%s/results.jsonl" % m)) + list(root.glob("*/*/vision/%s/results.jsonl" % m)):
+            try:
+                st = jl.stat()
+            except OSError:
+                continue
+            if st.st_size:
+                out.append((st.st_mtime, jl.parents[2], m))
+    out.sort(key=lambda t: -t[0])
+    return [(r, m) for _t, r, m in out[:limit]]
+
+
+def _no_results(where, models):
+    return NoResults("저장된 결과가 없습니다 (%s · 모델 %s) — 그 모델을 켜고 한 번 실행하면 생깁니다"
+               % (where, " ".join(models)))
+
+
+def resolve_run(run, models):
+    """--run 에 준 것 → (실행 폴더, 모델, 장 번호 또는 None).
+    받는 것: 실행 폴더 · 그 frames/ · frames/ 안의 그림(그 장 번호도) · vision/<모델> 폴더 · results.jsonl ·
+             소스 폴더(stream_data/<소스>) · stream_data 자체 · 없음(DS_HOME/stream_data 에서 가장 최근)"""
+    models = list(models)
+    frame = None
+    if not run:
+        root = _settings().ds_home() / "stream_data"
+        found = find_runs(root, models) if root.is_dir() else []
+        if not found:
+            raise _no_results(root, models)
+        return found[0][0], found[0][1], None
+    p = Path(run).expanduser()
+    if p.is_file():
+        if p.parent.name == "frames":
+            try:
+                frame = int(p.stem)
+            except ValueError:
+                frame = None
+            p = p.parents[1]
+        elif p.name == "results.jsonl":
+            models = [p.parent.name] + [m for m in models if m != p.parent.name]
+            p = p.parents[2]
+        else:
+            raise Bad("저장된 결과를 찾을 자리가 아닙니다: %s (실행 폴더나 그 frames/ 의 그림을 주십시오)" % p)
+    elif p.is_dir() and p.name == "frames":
+        p = p.parent
+    elif p.is_dir() and p.parent.name == "vision":
+        models = [p.name] + [m for m in models if m != p.name]
+        p = p.parents[1]
+    if not p.is_dir():
+        raise Bad("그 자리가 없습니다: %s" % p)
+    for m in models:
+        if _has_results(p, m):
+            return p, m, frame
+    found = find_runs(p, models)                           # 소스 폴더 · stream_data 를 준 경우
+    if found:
+        return found[0][0], found[0][1], None
+    raise _no_results(p, models)
+
+
+def _head_value(line, key, limit=800):
+    """결과 줄 앞부분에서 한 칸의 글자 — 줄 전체를 읽지 않는다 (polygon 때문에 한 줄이 수십 KB)"""
+    head = line[:limit]
+    tag = b'"' + key + b'": '
+    i = head.find(tag)
+    if i < 0:
+        return None
+    j = i + len(tag)
+    if head[j:j + 1] == b'"':
+        k = head.find(b'"', j + 1)
+        return head[j + 1:k].decode("utf-8", "replace") if k > j else None
+    k = j
+    while k < len(head) and head[k:k + 1].isdigit():
+        k += 1
+    return int(head[j:k]) if k > j else None
+
+
+_LINES = {}        # 결과 파일 → ((크기, 고친 때), 줄들) — 상주 워커가 같은 파일을 다시 읽지 않게 (한 파일 수십 MB)
+
+
+def _read_lines(results):
+    st = Path(results).stat()
+    sig = (st.st_size, st.st_mtime_ns)
+    got = _LINES.get(str(results))
+    if got is not None and got[0] == sig:
+        return got[1]
+    with open(results, "rb") as f:
+        lines = [ln for ln in f.read().split(b"\n") if ln.strip()]
+    _LINES.clear()                                         # 마지막 하나만 기억한다 (메모리)
+    _LINES[str(results)] = (sig, lines)
+    return lines
+
+
+def pick_line(results, run, frame=None, recent=RERENDER_RECENT):
+    """(결과 줄 bytes, 장 번호) — frame 을 주면 그 장(여러 번 있으면 마지막), 아니면 최근 recent 줄 중
+    **검출이 가장 많은 장**(같으면 최근) — 오버레이를 바꿔 보려면 그릴 것이 있어야 한다. 원본 장이 없는 줄은 건너뛴다"""
+    lines = _read_lines(results)
+    if not lines:
+        raise Bad("결과 파일이 비었습니다: %s" % results)
+    if frame is not None:
+        for ln in reversed(lines):
+            if _head_value(ln, b"n") == int(frame):
+                return ln, int(frame)
+        raise Bad("그 장(#%s)의 결과가 없습니다: %s" % (frame, results))
+    def best_of(rows, off):
+        best = None
+        for i, ln in enumerate(rows):
+            ff = _head_value(ln, b"frame_file")
+            if not ff or not (Path(run) / ff).is_file():
+                continue
+            score = (ln.count(b'"confidence"'), off + i)
+            if best is None or score > best[0]:
+                best = (score, ln)
+        return best
+    k = max(1, int(recent))
+    best = best_of(lines[-k:], len(lines) - k)
+    if best is not None and best[0][0] == 0 and len(lines) > k:
+        # 최근 묶음에 검출이 하나도 없으면(예: 대상이 안 보이던 끝 무렵) 실행 전체에서 고른다
+        more = best_of(lines[:-k], 0)
+        if more is not None and more[0][0] > 0:
+            best = more
+    if best is None:
+        raise Bad("결과에 맞는 원본 장(frames/)이 없습니다: %s" % run)
+    return best[1], _head_value(best[1], b"n")
+
+
+def settings_key(model, stream, config, profile, sets):
+    """오버레이 설정 해시 — 프로필 내용 · --set · 설정 파일과 그리기 코드의 (이름, 크기, 고친 때).
+    vision_infer 를 import 하지 않고 계산한다 (캐시가 맞으면 그것으로 끝이라 빨라야 한다)"""
+    bits = [RERENDER_VERSION, model, stream, " ".join(sets or [])]
+    if profile:
+        try:
+            bits.append(Path(profile).read_bytes())
+        except OSError:
+            bits.append("no-profile")
+    files = [Path(config), Path(__file__)]
+    files += sorted((REPO / "vision").glob("*.py")) + sorted((REPO / "vision").glob("*.yaml"))
+    try:
+        files += sorted(_settings().config_dir().glob("*.yaml"))
+    except Exception:                                      # noqa: BLE001 — 설정 폴더가 없어도 그린다
+        pass
+    for p in files:
+        try:
+            st = p.stat()
+            bits.append("%s:%d:%d" % (p, st.st_size, st.st_mtime_ns))
+        except OSError:
+            bits.append("%s:-" % p)
+    return _sha(*bits)
+
+
+def _back(d):
+    """결과(v2) 검출 하나 → 그리기 함수가 읽는 꼴"""
+    e = {DET_BACK.get(k, k): v for k, v in d.items()}
+    e.setdefault("conf", 0.0)                              # 그리기가 읽는 칸이 비면 빈 값으로 (옛 기록)
+    e.setdefault("cls", 0)
+    e.setdefault("name", "")
+    return e
+
+
+def draw_record(vi, cfg, rec, bgr, model, stream):
+    """결과 한 줄 + 원본 장 → (오버레이 그림, 그 설정으로 센 counts). 운영의 _detect_one 끝과 같은 길이다"""
+    ocfg = cfg.get("overlay", {}) or {}
+    om, _prefs = vi.model_ocfg(ocfg, cfg, model, stream)
+    blk = (om.get(model) or {}) if isinstance(om.get(model), dict) else {}
+    dets = [_back(d) for d in rec.get("detections") or []]
+    H, W = bgr.shape[:2]
+    roi = rec.get("roi") or None
+    rects = vi.roi_rects_px(roi, W, H) if (roi and blk.get("roi", True) and roi.get("rects")) else []
+    counts = vi.count_dets(model, dets, om)
+    title = "%s  %s/%s #%s" % (model, stream, rec.get("run") or "live", rec.get("n"))
+    with _light_colors(vi):
+        img = vi.detect_overlay(bgr, dets, title, om, model, rec=dict(rec, counts=counts), rects=rects)
+    return img, counts
+
+
+#: 다시 그리기에 쓰는 프로필 칸 — 기능 · 기능 파라미터는 그림에 들지 않는다 (그 확정이 틀려도 그림은 그린다)
+OVERLAY_PROFILE_KEYS = ("profile_version", "label", "models", "devices")
+
+
+def side_for_overlay(model, config, profile, sets):
+    """(그 쪽, 알림들) — 오버레이만 쓰니 프로필 확정이 그림과 상관없는 까닭으로 틀려도 그린다.
+    ① 프로필 그대로 → ② 기능 · 기능 파라미터를 뺀 것(예: 재식별 가중치가 없는 PC) →
+    ③ 모델 확정까지 빼고 그 모델의 오버레이 선택만 얹는다(예: 지정 클래스 대상 확정이 틀림). 알림에 까닭을 남긴다"""
+    sets = list(sets or ())
+    try:
+        return build_side("a", [model], config, profile, sets, "cpu"), []
+    except Bad as exc:
+        first = str(exc)
+    raw = {}
+    if profile and Path(profile).exists():
+        vi, _cc = _vision()
+        try:
+            raw = vi.load_profile_file(profile)
+        except (ValueError, OSError):
+            raw = {}
+    slim = {k: v for k, v in (raw or {}).items() if k in OVERLAY_PROFILE_KEYS}
+    try:
+        return build_side("a", [model], config, profile, sets, "cpu", raw=slim), [first]
+    except Bad:
+        pass
+    s = build_side("a", [], config, profile, sets, "cpu", raw={})
+    cfg = s["cfg"]
+    ov = (((slim.get("models") or {}).get(model) or {}).get("overlay"))
+    if isinstance(ov, dict):
+        cfg.setdefault("_overlay", {})[model] = dict(ov)
+    for dv, part in (slim.get("devices") or {}).items():
+        dov = ((((part or {}).get("models") or {}).get(model) or {}).get("overlay"))
+        if isinstance(dov, dict):
+            cfg.setdefault("_overlay_dev", {}).setdefault(dv, {})[model] = dict(dov)
+    s["label"], s["version"] = slim.get("label"), slim.get("profile_version")
+    return s, [first]
+
+
+def _fill_target_style(vi, cc, cfg):
+    """지정 클래스의 대상 색 · 보이는 이름 — 운영에서는 TargetedRunner 가 채운다(적재 없이 같은 값을).
+    대상 선언 전부를 먼저 깔고 프로필이 확정한 대상으로 덮는다 (프로필에 없는 대상이 결과에 남아 있어도 같은 색)"""
+    res = ((cfg.get("models") or {}).get("targeted") or {}).get("_resolved") or {}
+    vi.TARGET_STYLE.clear()
+    try:
+        catalog = list(cc.load_targets().values())
+    except Exception:                                      # noqa: BLE001 — 대상 폴더가 없어도 그린다
+        catalog = []
+    for t in catalog + list(res.get("targets") or []):
+        rgb = t.get("colour_rgb") or [0, 200, 255]
+        vi.TARGET_STYLE[t["name"]] = {"bgr": (int(rgb[2]), int(rgb[1]), int(rgb[0])),
+                                      "shown": t.get("shown", t["name"])}
+
+
+def rerender(run=None, models=None, frame=None, out="state/preview", config=None, profile=None, sets=(),
+             recent=RERENDER_RECENT, cache=True, memo=None):
+    """저장된 결과 한 줄을 지금 오버레이 설정으로 다시 그린다 — 모델 호출 0회.
+
+    → {ok, overlay, ms, n, drawn, source: "cached", frame, model, run, stream, cache: hit|miss, summary, ...}
+    models 는 바라는 순서 — 그 실행에 결과가 있는 첫 모델을 그린다(런처는 마지막에 고친 모델을 맨 앞에 둔다)"""
+    t0 = time.perf_counter()
+    want = [models] if isinstance(models, str) else list(models or ["yoloe", "targeted", "river"])
+    want = [m for m in want if m and m not in DEPTH_ONLY]
+    if not want:
+        raise Bad("깊이 모델은 다시 그릴 수 없습니다 (깊이 지도를 저장하지 않습니다) — 「실제로 돌려 보기」를 쓰십시오")
+    run_dir, model, frame_from_path = resolve_run(run, want)
+    frame = frame if frame is not None else frame_from_path
+    results = _results_of(run_dir, model)
+    try:
+        line, n = pick_line(results, run_dir, frame, recent)
+    except Bad:
+        if frame is None or frame_from_path is None:
+            raise
+        line, n = pick_line(results, run_dir, None, recent)    # 고른 그림의 장에 결과가 없으면 가까운 결과 장으로
+    stream = run_dir.parent.name
+    config = str(config or (REPO / "vision" / "vision_config.yaml"))
+    lkey = _sha(line)
+    skey = settings_key(model, stream, config, profile, sets)
+    outdir = Path(out).expanduser()
+    outdir.mkdir(parents=True, exist_ok=True)
+    outdir = outdir.resolve()
+    stem = "rr_%s_%s_%s_%s" % (model, n, lkey[:10], skey[:10])
+    img_path, side = outdir / (stem + ".jpg"), outdir / (stem + ".json")
+    base = {"ok": True, "why": "", "source": "cached", "model": model, "run": str(run_dir),
+            "run_name": run_dir.name, "stream": stream, "frame": n, "results": str(results),
+            "key": {"line": lkey[:16], "settings": skey[:16]}}
+    if cache and img_path.is_file() and side.is_file():
+        try:
+            got = json.loads(side.read_text(encoding="utf-8"))
+        except ValueError:
+            got = None
+        if got is not None:
+            got.update(base, overlay=str(img_path), cache="hit", ms=round((time.perf_counter() - t0) * 1000, 1))
+            got["summary"] = rr_line(got)
+            return got
+    vi, _cc = _vision()
+    rec = json.loads(line.decode("utf-8"))
+    frame_file = run_dir / str(rec.get("frame_file") or "")
+    bgr = vi.cv2.imread(str(frame_file), vi.cv2.IMREAD_COLOR) if frame_file.is_file() else None
+    if bgr is None:
+        raise Bad("원본 장을 읽지 못했습니다: %s" % frame_file)
+    memo = {} if memo is None else memo
+    got = memo.get(("side", skey))
+    if got is None:
+        s, warn = side_for_overlay(model, config, profile, sets)
+        style = None
+        if model == "targeted":
+            _fill_target_style(vi, _cc, s["cfg"])
+            style = dict(vi.TARGET_STYLE)
+        memo.clear()                                       # 마지막 설정 하나만 (설정이 바뀌면 옛 것은 다시 안 쓴다)
+        got = memo[("side", skey)] = (s, warn, style)
+    s, warn, style = got
+    cfg = s["cfg"]
+    if style is not None:
+        vi.TARGET_STYLE.clear()
+        vi.TARGET_STYLE.update(style)
+    t1 = time.perf_counter()
+    img, counts = draw_record(vi, cfg, rec, bgr, model, stream)
+    draw_ms = (time.perf_counter() - t1) * 1000
+    quality = (cfg.get("output") or {}).get("jpeg_quality", 90)
+    vi.cv2.imwrite(str(img_path), img, [int(vi.cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    dets = rec.get("detections") or []
+    labels = {}
+    for d in dets:
+        labels[str(d.get("label"))] = labels.get(str(d.get("label")), 0) + 1
+    keep = {"n": len(dets), "drawn": sum(counts.values()), "counts": counts,
+            "labels": dict(sorted(labels.items(), key=lambda t: (-t[1], t[0]))),
+            "width": int(bgr.shape[1]), "height": int(bgr.shape[0]),
+            "frame_file": str(frame_file), "draw_ms": round(draw_ms, 1),
+            "infer_ms_then": rec.get("infer_ms"), "profile_label": s["label"], "warn": warn}
+    side.write_text(json.dumps(keep, ensure_ascii=False), encoding="utf-8")
+    prune_cache(outdir)
+    keep.update(base, overlay=str(img_path), cache="miss", ms=round((time.perf_counter() - t0) * 1000, 1))
+    keep["summary"] = rr_line(keep)
+    return keep
+
+
+RERENDER_KEEP = 64     # 캐시 그림을 이만큼만 남긴다 (오래된 것부터 지운다)
+
+
+def prune_cache(outdir, keep=RERENDER_KEEP):
+    pics = sorted(Path(outdir).glob("rr_*.jpg"), key=lambda p: p.stat().st_mtime)
+    for p in pics[:max(0, len(pics) - int(keep))]:
+        for q in (p, p.with_suffix(".json")):
+            try:
+                q.unlink()
+            except OSError:
+                pass
+
+
+def rr_line(r):
+    """한 줄 요약 — 「저장된 결과 · 모델 호출 없음 (20261130_125542 #695) — yoloe 검출 7 (그린 것 5), 41 ms」"""
+    drawn = "" if r.get("drawn") == r.get("n") else " (그린 것 %s)" % r.get("drawn")
+    return "저장된 결과 · 모델 호출 없음 (%s #%s) — %s 검출 %s%s, %.0f ms%s" % (
+        r.get("run_name"), r.get("frame"), r.get("model"), r.get("n"), drawn, float(r.get("ms") or 0),
+        " · 캐시" if r.get("cache") == "hit" else "")
+
+
+# ---------------------------------------------------------------- 상주 워커 (--serve, 2026-11-30)
+# 한 번 띄워 두고 요청을 줄마다 받는다 — 프로세스 시작 · cv2/vision_infer import(약 0.3초)를 한 번만 낸다.
+#   표준입력  한 줄 = JSON 요청 하나 {"id", "op": rerender|preview|ping|unload|quit, …인자}
+#   표준출력  한 줄 = JSON 답 하나 (ASCII 만 — 창 쪽 파이프 인코딩에 기대지 않는다). 그 밖의 출력은 없다:
+#             fd 1 을 따로 떼어 두고 fd 1 · fd 2 는 로그 파일(--log)로 돌린다 (C 라이브러리의 출력까지)
+#   rerender  인자는 rerender() 와 같다 (run · model · frame · out · config · profile · set · no_cache)
+#   preview   「실제로 돌려 보기」 — preview() 인자 (image · models · out · profile · frames …).
+#             **적재한 실행기를 남겨 두어 같은 모델은 두 번째부터 다시 적재하지 않는다** (sides.*.shared_load)
+#   비우기    preview 요청이 idle_s 동안 없으면 실행기를 놓는다 (GPU 메모리를 오래 잡지 않게). 표준입력이 닫히면 끝
+SERVE_IDLE_S = 180
+
+
+def _drop_runners(cache):
+    if not cache:
+        return
+    cache.clear()
+    try:
+        import gc
+        gc.collect()
+        if "torch" in sys.modules:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+    except Exception:                                      # noqa: BLE001
+        pass
+
+
+def handle(req, state):
+    """요청 하나 → 답 하나 (예외도 답으로 — 워커는 죽지 않는다)"""
+    op = req.get("op") or "rerender"
+    t0 = time.perf_counter()
+    try:
+        if op == "ping":
+            if req.get("warm"):
+                _vision()                                  # import 를 미리 (첫 다시 그리기가 0.3초를 넘지 않게)
+            res = {"ok": True, "pid": os.getpid(), "runners": len(state["runners"])}
+        elif op == "unload":
+            _drop_runners(state["runners"])
+            res = {"ok": True}
+        elif op == "rerender":
+            res = rerender(req.get("run"), req.get("model") or req.get("models"), req.get("frame"),
+                           req.get("out") or "state/preview", req.get("config"), req.get("profile"),
+                           req.get("set") or (), req.get("recent") or RERENDER_RECENT,
+                           not req.get("no_cache"), state["memo"])
+        elif op == "preview":
+            res = preview(req.get("image"), req.get("models"), req.get("out") or "state/preview",
+                          req.get("config"), req.get("profile"), req.get("set") or (),
+                          req.get("config_b"), req.get("profile_b"), req.get("set_b") or (),
+                          int(req.get("frames") or 1), int(req.get("recent") or DEFAULT_RECENT),
+                          req.get("source"), req.get("gpu"), runner_cache=state["runners"])
+            state["last_run"] = time.time()
+        else:
+            res = {"ok": False, "why": "모르는 요청: %s" % op}
+    except Bad as exc:
+        res = {"ok": False, "overlay": None, "why": str(exc), "summary": str(exc), "empty": isinstance(exc, NoResults)}
+    except Exception as exc:                               # noqa: BLE001 — 까닭을 그대로 돌려주고 다음 요청을 받는다
+        res = {"ok": False, "overlay": None, "why": _why(exc), "summary": _why(exc)}
+    if op == "rerender":
+        res.setdefault("source", "cached")
+    res["id"] = req.get("id")
+    res["op"] = op
+    res["worker_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+    return res
+
+
+def serve(inp=None, out=None, log=None, idle_s=SERVE_IDLE_S, quit_after_s=1800):
+    """요청을 줄마다 받아 답을 줄마다 낸다. inp · out 을 주면(시험) fd 를 건드리지 않는다"""
+    import select
+    real = inp is None
+    if real:
+        # 답 말고는 표준출력에 아무것도 없게 — fd 1 을 떼어 답 전용으로 두고, 나머지 출력은 로그로
+        resp_fd = os.dup(1)
+        out = os.fdopen(resp_fd, "w", encoding="ascii", buffering=1)
+        logf = Path(log or "/tmp/ds_preview_worker.log")
+        logf.parent.mkdir(parents=True, exist_ok=True)
+        lfd = os.open(str(logf), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        os.dup2(lfd, 1)
+        os.dup2(lfd, 2)
+        sys.stdout = os.fdopen(1, "w", buffering=1, encoding="utf-8", closefd=False)
+        sys.stderr = os.fdopen(2, "w", buffering=1, encoding="utf-8", closefd=False)
+    state = {"runners": {}, "memo": {}, "last_run": 0.0, "last_req": time.time()}
+    out.write(json.dumps({"ok": True, "op": "hello", "pid": os.getpid()}) + "\n")
+    out.flush()
+    # 진짜 표준입력은 fd 에서 직접 읽는다 — sys.stdin(버퍼)으로 readline 하면 한 번에 들어온 두 줄 중 둘째가
+    # 버퍼에 남고 select 는 「읽을 것 없음」이라 해서 답이 안 나간다 (2026-11-30 런처에서 실측)
+    pending = b""
+    while True:
+        if real:
+            while b"\n" not in pending:
+                ready, _w, _x = select.select([0], [], [], 5.0)
+                now = time.time()
+                if state["runners"] and now - state["last_run"] > idle_s:
+                    _drop_runners(state["runners"])
+                if not ready:
+                    if now - state["last_req"] > quit_after_s:
+                        return 0
+                    continue
+                chunk = os.read(0, 65536)
+                if not chunk:
+                    return 0
+                pending += chunk
+            raw, pending = pending.split(b"\n", 1)
+            line = raw.decode("utf-8", "replace")
+        else:
+            line = inp.readline()
+            if not line:
+                return 0
+        line = line.strip()
+        if not line:
+            continue
+        state["last_req"] = time.time()
+        try:
+            req = json.loads(line)
+        except ValueError:
+            req = {"op": "bad", "raw": line[:200]}
+        if req.get("op") == "quit":
+            out.write(json.dumps({"ok": True, "op": "quit", "id": req.get("id")}) + "\n")
+            out.flush()
+            return 0
+        res = handle(req, state)
+        out.write(json.dumps(res, ensure_ascii=True, default=str) + "\n")
+        out.flush()
+
+
 # ---------------------------------------------------------------- 사람이 읽는 꼴
 def text(res):
     L = []
@@ -611,7 +1147,7 @@ def text(res):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="저장된 이미지에 지금 설정을 걸어 본다 (읽기만 · 실시간 아님)",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
-    ap.add_argument("--image", required=True, metavar="파일|폴더",
+    ap.add_argument("--image", metavar="파일|폴더",
                     help="그림 하나, 또는 폴더(stream_data/<소스>/<실행> 이면 frames/ 와 그 기록을 읽는다)")
     ap.add_argument("--models", "-m", nargs="+", metavar="모델", help="yoloe river targeted unidepth moge2_aerial")
     ap.add_argument("--out", default="state/preview", metavar="폴더", help="결과 그림을 쓸 곳 (기본 state/preview)")
@@ -629,7 +1165,37 @@ def main(argv=None):
     ap.add_argument("--source", metavar="기기", help="기기별 오버레이 지정에 쓸 이름 (기본: 경로에서 읽는다)")
     ap.add_argument("--gpu", metavar="장치", help="cuda:0 / cpu (기본: config runtime.device)")
     ap.add_argument("--json", action="store_true", help="JSON 한 줄로")
+    r = ap.add_argument_group("저장 결과 다시 그리기 (모델 호출 0회 — 오버레이만 바꿀 때)")
+    r.add_argument("--rerender", action="store_true",
+                   help="results.jsonl 의 한 줄 + 원본 장으로 지금 오버레이를 다시 그린다 (모델 적재 없음)")
+    r.add_argument("--run", metavar="폴더|그림",
+                   help="실행 폴더 · 그 frames/ 의 그림 · 소스 폴더 (없으면 DS_HOME/stream_data 에서 가장 최근)")
+    r.add_argument("--model", nargs="+", metavar="모델", help="그릴 모델 — 결과가 있는 첫 것 (기본 --models)")
+    r.add_argument("--frame", type=int, metavar="N", help="그 장 번호 (없으면 최근 결과 중 검출이 가장 많은 장)")
+    r.add_argument("--no-cache", action="store_true", help="캐시를 쓰지 않고 다시 그린다")
+    w = ap.add_argument_group("상주 워커 (런처가 한 번 띄워 두고 줄마다 요청한다)")
+    w.add_argument("--serve", action="store_true", help="표준입력 JSON 줄 → 표준출력 JSON 줄 (serve() 머리 주석)")
+    w.add_argument("--log", metavar="파일", help="워커 로그 (기본 /tmp/ds_preview_worker.log)")
+    w.add_argument("--idle", type=int, default=SERVE_IDLE_S, metavar="초",
+                   help="실제로 돌려 보기가 이만큼 없으면 적재한 모델을 놓는다 (기본 %d)" % SERVE_IDLE_S)
     a = ap.parse_args(argv)
+    if a.serve:
+        return serve(log=a.log, idle_s=a.idle)
+    if a.rerender:
+        with contextlib.redirect_stdout(sys.stderr if a.json else sys.stdout):
+            try:
+                res = rerender(a.run or a.image, a.model or a.models, a.frame, a.out, a.config, a.profile, a.set,
+                               a.recent if a.recent != DEFAULT_RECENT else RERENDER_RECENT, not a.no_cache)
+            except Bad as exc:
+                res = {"ok": False, "overlay": None, "why": str(exc), "summary": str(exc), "source": "cached",
+                       "empty": isinstance(exc, NoResults)}
+        if a.json:
+            print(json.dumps(res, ensure_ascii=False))
+        else:
+            print(res["summary"] + ("\n→ %s" % res["overlay"] if res.get("overlay") else ""))
+        return 0 if res.get("ok") else 1
+    if not a.image:
+        ap.error("--image 가 필요합니다 (저장 결과 다시 그리기는 --rerender)")
     # **--json 이면 표준출력에 JSON 말고 아무것도 없다**(런처가 통째로 ConvertFrom-Json 한다).
     # 비전 쪽 적재 로그(vision_infer.log) · 진행 상황은 표준에러로 보낸다.
     with contextlib.redirect_stdout(sys.stderr if a.json else sys.stdout):

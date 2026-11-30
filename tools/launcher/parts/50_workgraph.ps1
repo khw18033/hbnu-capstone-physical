@@ -55,8 +55,8 @@ $script:WgSeen     = $null     # 마지막으로 살펴본 $script:Places (바�
 $script:WgAligned  = @{}       # 「맞추기」로 푼 알림 — "소스|산출물" (새 결과가 오면 비운다)
 $script:WgNoReplan = $false    # 자체 시험 — 맞추기 뒤 다시 배치하지 않는다 (WSL 을 부르지 않게)
 $script:WgIcon     = $null
-$WgAmber = [System.Drawing.Color]::FromArgb(176, 104, 0)
-$WgRed   = [System.Drawing.Color]::Firebrick
+$WgAmber = $script:Theme.warnFg      # 색은 부품 05_theme 의 토큰만
+$WgRed   = $script:Theme.errFg
 
 # ---------------------------------------------------------------- 데이터
 function WG-Hash($o) {
@@ -264,7 +264,7 @@ function WG-LinkIcon {
     $b = New-Object System.Drawing.Bitmap 16, 16
     $g = [System.Drawing.Graphics]::FromImage($b)
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::SteelBlue, 1.8)
+    $pen = New-Object System.Drawing.Pen($script:Theme.infoFg, 1.8)
     $g.DrawEllipse($pen, 1, 5, 8, 6)
     $g.DrawEllipse($pen, 7, 5, 8, 6)
     $pen.Dispose(); $g.Dispose()
@@ -347,7 +347,7 @@ function WG-DrawReid($p, $y) {
     # 재식별 범위 — 「소스 안 / 소스 묶음」, 묶음이면 묶을 소스(재식별을 켠 소스만)
     $spec = WG-Param "reid"
     $y = WG-Head $p (L "wg_reid_head") $y
-    $k = WG-Lbl $p (L "wg_scope") 4 ($y + 4) 142 ([System.Drawing.SystemColors]::GrayText)
+    $k = WG-Lbl $p (L "wg_scope") 4 ($y + 4) 142 ($script:Theme.dim)
     $modelTip.SetToolTip($k, (L "wg_scope_tip"))
     $rp = New-Object System.Windows.Forms.Panel
     $rp.Location = New-Object System.Drawing.Point(150, $y)
@@ -374,7 +374,7 @@ function WG-DrawReid($p, $y) {
     }
     $y += 30
     if ($cur -eq "group") {
-        [void](WG-Lbl $p (L "wg_group_srcs") 4 ($y + 4) 142 ([System.Drawing.SystemColors]::GrayText))
+        [void](WG-Lbl $p (L "wg_group_srcs") 4 ($y + 4) 142 ($script:Theme.dim))
         $rf = WG-ReidFn
         $grp = @(WG-ReidGroup)
         $x = 150
@@ -424,7 +424,7 @@ function WG-DrawTrack($p, $y) {
     # 물체 추적 — 입력(켠 탐지 기능). 추적기 모델은 위 슬롯 줄이 맡는다
     $ch = @(WG-TrackChoices)
     if ($ch.Count -eq 0) { return $y }
-    $k = WG-Lbl $p (L "wg_input") 4 ($y + 4) 142 ([System.Drawing.SystemColors]::GrayText)
+    $k = WG-Lbl $p (L "wg_input") 4 ($y + 4) 142 ($script:Theme.dim)
     $modelTip.SetToolTip($k, (L "wg_input_tip"))
     $cb = New-Object System.Windows.Forms.ComboBox
     $cb.DropDownStyle = "DropDownList"
@@ -560,7 +560,7 @@ function Hook-PreviewCards($body, $p) {
         foreach ($ww in $dupW) { $tip += ("⚠ " + (WG-WarnText $ww)) }
         $cy = $c.Height - 2
         [void](WG-Icon $c 8 ($cy + 1) ($tip -join "`n"))
-        $l = WG-Lbl $c $t 26 $cy ([Math]::Max(120, $c.Width - 36)) $(if ($dupW.Count) { $WgAmber } else { [System.Drawing.Color]::DimGray })
+        $l = WG-Lbl $c $t 26 $cy ([Math]::Max(120, $c.Width - 36)) $(if ($dupW.Count) { $WgAmber } else { $script:Theme.dim })
         $l.Tag = @{ wgCard = $node }
         $modelTip.SetToolTip($l, ($tip -join "`n"))
         $c.Height += 20
@@ -587,20 +587,20 @@ function WG-Fake($srcs) {
             reid = @{ produces = @("embeddings"); consumes = @("detections") } }
     }
     $plan = [ordered]@{
-        gpu_units = @([ordered]@{ unit = "gpu:work"; node = "book-4vg1edpvi5"; models = @("yoloe", "da3_metric_l", "unidepth"); sources = @($a, $b)
+        gpu_units = @([ordered]@{ unit = "gpu:work"; node = "gpu-laptop"; models = @("yoloe", "da3_metric_l", "unidepth"); sources = @($a, $b)
                                   fps_cap = [ordered]@{ $a = 10.0; $b = 2.0 }; need_mb = 4400; need_basis = "estimate"; limit_mode = "none" })
         cpu_units = @(); refused = @(); degraded = @(); waiting = @(); mode = "k3s"; basis = "live"
         work = @(
-            [ordered]@{ source = $a; node = "book-4vg1edpvi5"; artifact = "depth"; model = "da3_metric_l"; stage = "server"; fps = 2.0
+            [ordered]@{ source = $a; node = "gpu-laptop"; artifact = "depth"; model = "da3_metric_l"; stage = "server"; fps = 2.0
                         consumers = @("depth_estimate", "targeted_detect"); shared = $true; gpu_mb = 2000; unit = "work:depth@$a" },
-            [ordered]@{ source = $b; node = "book-4vg1edpvi5"; artifact = "depth"; model = "unidepth"; stage = "server"; fps = 2.0
+            [ordered]@{ source = $b; node = "gpu-laptop"; artifact = "depth"; model = "unidepth"; stage = "server"; fps = 2.0
                         consumers = @("depth_estimate"); shared = $false; gpu_mb = 1500; unit = "work:depth@$b" },
-            [ordered]@{ source = $a; node = "book-4vg1edpvi5"; artifact = "detections"; model = "yoloe"; stage = "server"; fps = 10.0
+            [ordered]@{ source = $a; node = "gpu-laptop"; artifact = "detections"; model = "yoloe"; stage = "server"; fps = 10.0
                         consumers = @("object_detect", "single_cam_track", "reid"); shared = $true; gpu_mb = 900; unit = "work:det@$a" })
         work_warnings = @(
             [ordered]@{ source = $a; artifact = "depth"; models = @("da3_metric_l", "depth"); functions = @("depth_estimate", "targeted_detect")
                         save_mb = 2048; code = "dup_kind"; reason = "같은 소스의 거리를 두 모델이 따로 낸다" })
-        nodes = @([ordered]@{ name = "book-4vg1edpvi5"; role = "gpu"; ready = $true; stale = $false; source = $null })
+        nodes = @([ordered]@{ name = "gpu-laptop"; role = "gpu"; ready = $true; stale = $false; source = $null })
     }
     return @{ places = ($places | ConvertTo-Json -Depth 8 | ConvertFrom-Json); plan = ($plan | ConvertTo-Json -Depth 8 | ConvertFrom-Json) }
 }

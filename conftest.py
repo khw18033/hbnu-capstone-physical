@@ -1,4 +1,4 @@
-"""층 표시 (Docker 계획 D2, 2026-11-25) — 폴더로 vision · k3s 표시를 붙인다. 표시 이름은 pytest.ini.
+"""층 표시 — 폴더로 vision · k3s 표시를 붙인다. 표시 이름은 pytest.ini.
 
 vision/ 안이라도 core 가 쓰는 모듈(cue_catalog · model_registry)만 시험하는 파일은 core 로 둔다.
 """
@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parent
 #: vision/ 안의 core 시험 (core venv 에서도 돈다 — 웹 런처가 ds-core 안에서 카탈로그를 만든다)
 CORE_IN_VISION = {"test_model_registry.py"}
 LAYERS = {"vision": "vision", "orchestrator": "k3s"}
+#: 받은 가중치가 있는가 — 새로 받은 저장소에는 models/ 가 비어 있다. weights 표시 시험은 그때 건너뛴다
+WEIGHTS_OK = any((ROOT / "models").glob("yoloe*"))
 
 
 def pytest_collection_modifyitems(config, items):
@@ -21,3 +23,5 @@ def pytest_collection_modifyitems(config, items):
         mark = LAYERS.get(rel.parts[0]) if len(rel.parts) > 1 else None
         if mark and rel.name not in CORE_IN_VISION:
             item.add_marker(getattr(pytest.mark, mark))
+        if not WEIGHTS_OK and item.get_closest_marker("weights"):
+            item.add_marker(pytest.mark.skip(reason="모델 가중치 없음 — python tools/fetch_models.py 로 받은 뒤 돈다"))

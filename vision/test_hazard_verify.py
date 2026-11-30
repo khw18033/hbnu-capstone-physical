@@ -147,6 +147,8 @@ def test_turning_structure_off_without_a_bank_disables_the_stage():
     assert "verify" not in d
 
 
+@pytest.mark.skipif(not (Path(__file__).resolve().parent / "assets/butane_ref/prototypes.npz").exists(),
+                    reason="동봉 프로토타입(현장 사진 임베딩)은 공개 저장소에 없다")
 def test_a_missing_declared_bank_falls_back_to_the_bundled_one():
     """막 clone 한 기계에서도 `match` 가 선다. **어느 쪽을 썼는지는 기록에 남는다** —
     조용히 바뀌면 숫자가 어느 프로토타입의 것인지 알 수 없다."""

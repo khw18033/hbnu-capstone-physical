@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# ds-core — 데이터 서버 · 스캔 창구 · 자원 기록/기억 · 감독자 · 웹 런처 (Docker 계획 §3 · D4)
+# ds-core — 데이터 서버 · 스캔 창구 · 자원 기록/기억 · 감독자 · 웹 런처
 #
 # 빌드 (컨텍스트는 저장소 루트 — 코드를 그대로 넣는다. 보낼 것은 Dockerfile.dockerignore 가 고른다):
 #   docker build -t ds-core:dev --target ds-core -f docker/core/Dockerfile .
@@ -9,7 +9,7 @@
 #   --target ds-core-k3s    ds-core + orchestrator/ + kubectl — compose.k3s.yaml 이 쓴다
 # ※ 기본 단계(--target 없이)는 마지막 단계다. 늘 --target 을 적으세요. compose 는 적어 준다.
 #
-# 원칙 (Docker_배포_계획 §2 · §3 · §6)
+# 원칙
 # - **torch 가 없다.** core 는 requirements/core.txt 만 깐다(약 0.4 GB). 데이터만 쓰려는 사람이 8 GB 를 받지 않게.
 # - **가중치를 넣지 않는다.** models/ · external/ 은 실행 때 /ds/models · /ds/external 로 읽기 전용 마운트.
 # - **기기 주소 · 계정도 넣지 않는다.** config/ 를 마운트하거나 DS_* · PD_HOST_* 환경변수로 준다.
@@ -94,7 +94,7 @@ RUN uv pip install --python /opt/venv/bin/python -r /opt/ds/requirements/vision-
 CMD ["python", "-m", "ds_resources.supervisor", "--role", "vision"]
 
 # ---------------------------------------------------------------- ds-core-k3s
-# core + orchestrator/ + kubectl. 계획 §3: ds-orchestrator 이미지를 두지 않는다 —
+# core + orchestrator/ + kubectl. ds-orchestrator 이미지를 두지 않는다 —
 # k3s 플러그인(orchestrator.k3s_source)은 기록기와 오케스트레이터 cli **안에서** 경로 문자열로 불린다.
 # 그래서 이미지를 더 만들지 않고 이 단계에서 파일과 kubectl 만 얹는다. core 가 orchestrator 를 import 하지는 않는다.
 FROM ds-core AS ds-core-k3s

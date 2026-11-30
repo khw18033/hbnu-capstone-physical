@@ -1,4 +1,4 @@
-"""requirements/ 층 파일이 서로 맞는가 (Docker 계획 D2, 2026-11-25). 표준 라이브러리만 — core venv 에서 돈다."""
+"""requirements/ 층 파일이 서로 맞는가. 표준 라이브러리만 — core venv 에서 돈다."""
 import re
 from pathlib import Path
 

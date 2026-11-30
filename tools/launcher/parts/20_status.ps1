@@ -26,9 +26,11 @@ $Str["status_idle"]     = @{ ko = "실행 중인 것 없음"; en = "Nothing runn
 $Str["status_reading"]  = @{ ko = "상태를 읽는 중"; en = "Reading status" }
 $Str["status_unread"]   = @{ ko = "상태를 못 읽음"; en = "Could not read the status" }
 $Str["status_restart_q"] = @{ ko = "데이터 스트림을 끄고 지금 고른 대로 다시 띄웁니다."; en = "This stops the data stream and starts it again with the current choices." }
-$Str["status_live"]     = @{ ko = "수신 중"; en = "Receiving" }
-$Str["status_ready"]    = @{ ko = "연결됨 · 새 장 없음"; en = "Connected · no new frames" }
-$Str["status_down"]     = @{ ko = "안 들어옴"; en = "Not receiving" }
+$Str["status_live"]     = @{ ko = "● 수신 중"; en = "● Receiving" }
+$Str["status_ready"]    = @{ ko = "! 연결됨 · 새 장 없음"; en = "! Connected · no new frames" }
+$Str["status_down"]     = @{ ko = "✕ 안 들어옴"; en = "✕ Not receiving" }
+$Str["status_empty"]    = @{ ko = "「실행」을 누르면 여기 보입니다 (터미널에서 띄운 실행은 보이지 않음)";
+                            en = "Press Run to see it here (runs started from a terminal are not shown)" }
 $Str["status_procs"]    = @{ ko = "프로세스"; en = "Processes" }
 
 $script:StatusUi      = $null              # 만든 칸 @{root; list; summary; info; stop; restart; refresh; host}
@@ -77,7 +79,7 @@ function Status-Collect {
 
 function Status-Columns {
     # 실행 위치 · 마지막 이유는 길다 — 잘린 글은 줄에 마우스를 올리면 풍선말로 다 보인다
-    return @(@("status_col_src", 64), @("status_col_st", 120), @("status_col_in", 60), @("status_col_proc", 62),
+    return @(@("status_col_src", 64), @("status_col_st", 120), @("status_col_in", 72), @("status_col_proc", 72),
              @("status_col_model", 78), @("status_col_where", 150), @("status_col_why", 280))
 }
 function Status-StateText($st) {
@@ -86,11 +88,11 @@ function Status-StateText($st) {
 }
 function Status-StateColor($st) {
     switch ([string]$st) {
-        "live"  { return [System.Drawing.Color]::ForestGreen }
-        "ready" { return [System.Drawing.Color]::DarkOrange }
-        "down"  { return [System.Drawing.Color]::Firebrick }
+        "live"  { return $script:Theme.okFg }
+        "ready" { return $script:Theme.warnFg }
+        "down"  { return $script:Theme.errFg }
     }
-    return [System.Drawing.SystemColors]::ControlText
+    return $script:Theme.text
 }
 function Status-Texts {
     # 언어를 바꾸면 Reg 가 단추 글을 바꾼다 — 열 머리 · 탭 이름은 그릴 때마다 다시 쓴다
@@ -100,11 +102,21 @@ function Status-Texts {
     for ($i = 0; $i -lt $cols.Count -and $i -lt $ui.list.Columns.Count; $i++) { $ui.list.Columns[$i].Text = (L $cols[$i][0]) }
     if ($ui.host -is [System.Windows.Forms.TabPage]) { $ui.host.Text = (L "status_tab") }
 }
+function Status-Empty {
+    # 빈 상태 한 줄 — 표를 숨기고 안내를 보인다 (표 위에 겹쳐 두면 그림 찍기 · 일부 화면에서 표가 안내를 덮는다)
+    $ui = $script:StatusUi
+    if ($null -eq $ui -or $null -eq $ui.empty) { return }
+    $none = ($ui.list.Items.Count -eq 0)
+    $ui.empty.Text = (L "status_empty")
+    $ui.empty.Visible = $none
+    $ui.list.Visible = -not $none
+    if ($none) { $ui.empty.BringToFront() } else { $ui.list.BringToFront() }
+}
 function Status-Render($snap) {
     $ui = $script:StatusUi
     if ($null -eq $ui) { return }
     Status-Texts
-    if ($null -eq $snap) { $ui.summary.Text = (L "status_unread"); return }
+    if ($null -eq $snap) { $ui.summary.Text = (L "status_unread"); Status-Empty; return }
     $script:StatusActive = [bool]$snap.active
     $ui.list.BeginUpdate()
     $ui.list.Items.Clear()
@@ -119,12 +131,13 @@ function Status-Render($snap) {
         [void]$it.SubItems.Add($(if (@($x.models).Count) { (@($x.models) -join "+") } else { "-" }))
         [void]$it.SubItems.Add([string]$x.where)
         $why = $it.SubItems.Add($(if ($x.reason) { [string]$x.reason } else { "-" }))
-        if ($x.reason_kind -in @("refused", "failed")) { $why.ForeColor = [System.Drawing.Color]::Firebrick }
-        elseif ($x.reason_kind -in @("waiting", "degraded", "stopped")) { $why.ForeColor = [System.Drawing.Color]::DarkOrange }
+        if ($x.reason_kind -in @("refused", "failed")) { $why.ForeColor = $script:Theme.errFg }
+        elseif ($x.reason_kind -in @("waiting", "degraded", "stopped")) { $why.ForeColor = $script:Theme.warnFg }
         $it.ToolTipText = "{0}`n{1}`n{2}" -f $x.source, $x.where, $x.reason
         [void]$ui.list.Items.Add($it)
     }
     $ui.list.EndUpdate()
+    Status-Empty
     if ($snap.active) {
         $procs = @($snap.processes | ForEach-Object { "{0} {1}" -f $_.role_ko, $_.pid }) -join " · "
         $ui.summary.Text = [string]$snap.orchestrator.text
@@ -149,6 +162,16 @@ function Hook-StatusPanel($parent) {
     $list.Dock = "Fill"
     foreach ($c in (Status-Columns)) { [void]$list.Columns.Add((L $c[0]), $c[1]) }
     $root.Controls.Add($list)
+    $empty = New-Object System.Windows.Forms.Label
+    $empty.AutoSize = $false
+    $empty.AutoEllipsis = $true
+    $empty.Dock = "Fill"
+    $empty.TextAlign = "MiddleCenter"
+    $empty.ForeColor = $script:Theme.dim
+    $empty.BackColor = $script:Theme.paper
+    $empty.BorderStyle = "FixedSingle"
+    $empty.Visible = $false
+    $root.Controls.Add($empty)
 
     $top = New-Object System.Windows.Forms.Panel
     $top.Dock = "Top"
@@ -181,13 +204,15 @@ function Hook-StatusPanel($parent) {
     $root.Controls.Add($info)
     $list.BringToFront()                   # 채우는 것은 마지막에 자리를 잡아야 위 · 아래 줄을 덮지 않는다
     $parent.Controls.Add($root)
+    if ($parent -is [System.Windows.Forms.TabPage]) { [void](Reg $parent "status_tab") }   # 언어를 바꾸면 탭 이름도
 
     $stop.Add_Click({ [void](Hook-StopRun) })
     $restart.Add_Click({ [void](Hook-RestartRun) })
     $refresh.Add_Click({ Status-Render (Status-Read) })
     $script:StatusUi = @{ root = $root; list = $list; summary = $summary; info = $info; stop = $stop; restart = $restart
-                          refresh = $refresh; host = $parent }
+                          refresh = $refresh; host = $parent; empty = $empty }
     Status-Texts
+    Status-Empty
     $stop.Enabled = [bool]$script:Running
 
     if ($null -eq $script:StatusTimer) {
@@ -265,6 +290,9 @@ function PartTest-Status {
     if ($madeTimer -and $null -ne $script:StatusTimer) { $script:StatusTimer.Stop(); $script:StatusTimer.Dispose(); $script:StatusTimer = $null }
     Status-Render $snap
     $r.rows_real = $ui.list.Items.Count
+    Status-Render ([pscustomobject]@{ active = $false; gpu_text = ""; sources = @() })
+    $r.empty_shown = ($ui.empty.Visible -and -not $ui.list.Visible)
+    $r.empty_text = $ui.empty.Text
     $fake = [pscustomobject]@{ active = $true; gpu_text = "GPU 3.2 / 6.0 GB"
         orchestrator = [pscustomobject]@{ text = "오케스트레이터 실행 중" }
         processes = @([pscustomobject]@{ role_ko = "데이터 서버"; pid = 1 })
@@ -273,6 +301,9 @@ function PartTest-Status {
     Status-Render $fake
     $r.columns = @($ui.list.Columns | ForEach-Object { $_.Text }) -join " | "
     $r.row_fake = @($ui.list.Items[0].SubItems | ForEach-Object { $_.Text }) -join " | "
+    $r.empty_hidden_with_rows = (-not $ui.empty.Visible -and $ui.list.Visible)
+    $r.col_in_width = $ui.list.Columns[2].Width
+    $r.pass = ($r.empty_shown -and $r.empty_hidden_with_rows -and $r.col_in_width -ge 72)
     $r.buttons = @($ui.stop.Text, $ui.restart.Text, $ui.refresh.Text) -join " | "
     $r.info = $ui.info.Text
     $r.tab = $box.Text

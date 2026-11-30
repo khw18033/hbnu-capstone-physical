@@ -1,0 +1,20 @@
+# 외부 기능 팩 틀 (ext/1) — 이 폴더를 extensions/<id>/ 로 복사하고 칸을 채운다. 설명: docs/외부_기능_팩_만들기.md
+# 이 틀 자체는 등록되지 않는다(폴더 이름이 _ 로 시작). 받는 코드 · 가중치가 없는 「가운데 직진」 보기 팩이다.
+id: my_pack                      # 영문 소문자 · 숫자 · _ (폴더 이름과 같게)
+version: 0.1.0
+name: {ko: 가운데 직진 (틀), en: Straight ahead (template)}
+license: MIT                     # 코드 라이선스 (SPDX). 허용형이 아니면 설치 때 사용자 동의를 받는다
+weights_license: null            # 가중치가 있으면 그 라이선스 (SPDX), 없으면 null
+warranty: none                   # 반드시 none — 성능 · 결과를 보장하지 않는다
+source:
+  code: null                     # {git: https://…, commit: <40자리 해시>}
+  weights: []                    # [{url: https://… | hf: org/repo, file: 이름, sha256: <64자리>}]
+capability: nav_suggest          # 레지스트리 functions 키
+stage: server                    # server | device
+runs_on: [cpu_x86, gpu]          # gpu · cpu_x86 · cpu_arm64
+resources: {gpu_mb: 0, mem_mb: 150, cpu_m: 200}
+inputs: [camera]
+outputs: {stream: nav_stream, kind: waypoints}
+entry: "adapter:Adapter"
+python: {requirements: requirements.txt, inherit_system: true}
+config: {reach: 0.45}            # Adapter 의 cfg 로 간다

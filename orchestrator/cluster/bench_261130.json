@@ -1,0 +1,509 @@
+{
+ "_doc": "기기 단계 모델 실측 — 파이 5(pi7) · 파이 3(pi13 · pi12) 에서 vision/device_stage.py 를 k3s 일회성 파드로 돌려 잼. orchestrator/cluster/bench_device.py 가 만든 결과를 노드 · 모델별로 모았다. 레지스트리(vision/model_registry.yaml) 반영은 통합 단계에서.",
+ "measured_on": "2026-11-30",
+ "measured_window_kst": "17:11 – 17:19",
+ "image": "100.64.0.1:5000/ds-device-runner:0165c53",
+ "image_arm64_digest": "sha256:6ef192877292230cd058ff3078b9f8de363cd0fdd65ea1931d0808758cfb44de",
+ "runtime": {
+  "onnxruntime": "1.24.1",
+  "ncnn": "1.0.20261020",
+  "opencv": "5.0.0",
+  "numpy": "2.5.2",
+  "python": "3.12 (python:3.12-slim-bookworm)"
+ },
+ "method": {
+  "tool": "orchestrator/cluster/bench_device.py",
+  "pod": "ds-system 의 일회성 Pod — nodeSelector kubernetes.io/hostname, toleration ds.role Exists, PriorityClass ds-vision-low, restartPolicy Never, limits = 기능 계약 기기 단계 cpu_m · mem_mb (스레드 = ceil(cpu_m/1000) = 2), requests cpu 250m · mem 128Mi",
+  "command": "python /ds/vision/device_stage.py --function <기능> --source bench-<노드> --model <모델> --fps 5 --imgsz 320 --camera-url <카메라> --redis redis://100.64.0.1:6380/15",
+  "camera": "각 노드의 picam_mjpeg http://<노드 테일넷 IP>:8090/stream/1 (1280x720 @10fps, imx708). 예외: pi7 — 그 노드의 :8090 은 go1-camview 로 응답 머리만 오고 프레임이 없어 pi12 의 /stream/1 을 테일넷으로 받았다",
+  "window": "첫 결과 뒤 3초 데우고 30초 창. fps = (창 안 결과 수 - 1) / 창 길이 — **목표 5 fps 로 묶인 값**(계약 상한). fps_capacity = 1000 / proc_ms_p50 (상한 없이 돌렸을 때의 어림)",
+  "proc_ms": "device_stage 의 proc_ms = JPEG 디코드(1280x720) + 전처리 + 추론 + 후처리. infer_ms = 실행기가 잰 추론만",
+  "cpu_pct": "device_stage 가 잰 이 프로세스 CPU% (코어 하나 = 100), 창 안 중앙값",
+  "rss_mb": "VmRSS 창 안 최댓값",
+  "temp_c": "같은 동안 3초마다 SSH 로 vcgencmd measure_temp (SoC). 75°C 이상이면 그 노드 시험을 멈춘다",
+  "redis": "결과는 db 15 로만 (bench-<노드> 소스 이름), 끝나고 이 시험이 만든 키만 지움",
+  "parallel": "pi7 단독 먼저, 그 뒤 pi13 · pi12 를 동시에 (각자 자기 카메라 — 서로 다른 기기라 간섭 없음, 모델은 노드마다 차례로)"
+ },
+ "nodes": {
+  "pi7": {
+   "hw": "Raspberry Pi 5 Model B Rev 1.0",
+   "mem_mb": 8062,
+   "role": "robot",
+   "source": "robot1",
+   "note": "로봇 서비스(go1-*, robot-node, robot-relay) 가 함께 돈다 — 끄지 않음. 쉬는 온도 60~61°C 에서 시작해 seg · yoloe 연속으로 75.7°C 에 닿음 (throttled=0x0)"
+  },
+  "pi13": {
+   "hw": "Raspberry Pi 3 Model B Rev 1.2",
+   "mem_mb": 905,
+   "role": "small",
+   "source": "pi13"
+  },
+  "pi12": {
+   "hw": "Raspberry Pi 3 Model B Rev 1.2",
+   "mem_mb": 905,
+   "role": "small",
+   "source": "pi12",
+   "note": "2026-11-30 합류 (cgroup 설정 재부팅 1회)"
+  }
+ },
+ "findings": [
+  "파이 3 두 대(pi13 · pi12)는 서로 1~2% 안 — 같은 기종의 재현성이 좋다.",
+  "파이 3: yolo26n_ncnn 이 유일하게 계약 fps 2 를 넘김(약 2.9 fps, p90 약 350 ms). seg · yoloe 는 1.2~1.4 fps — segmentation(fps 1) · zeroshot_detect(fps 1) 계약은 맞춘다.",
+  "파이 3: da3_small_cpu 는 돌기는 한다(OOM 없음, RSS 약 276 MB / 한도 512 MB) 그러나 p90 약 5.6 s · 0.18 fps — depth_estimate 계약(fps 2, 마감 500 ms)에 못 미친다. 파이 3 에 배치하지 말 것.",
+  "파이 5: yolo26n_ncnn p90 약 37 ms(5 fps 에서 CPU 29%), seg p90 약 80 ms, yoloe p90 약 100 ms. da3 는 2 프레임뿐이라 참고값(약 0.7 s).",
+  "파이 5(pi7)는 로봇 서비스와 함께 돌면 seg → yoloe 연속 부하에서 75°C 에 닿았다 — 이 기기에 무거운 기기 단계를 오래 올리려면 냉각 · fps 를 고려해야 한다.",
+  "파이 3 의 proc_ms 중 약 25 ms 는 1280x720 JPEG 디코드 몫(proc_ms - infer_ms).",
+  "OOM 은 없었다."
+ ],
+ "results": [
+  {
+   "measured_at": "2026-11-30T17:11:42+09:00",
+   "hw": "Raspberry Pi 5 Model B Rev 1.0",
+   "node": "pi7",
+   "model": "yolo26n_ncnn",
+   "function": "object_detect",
+   "imgsz": 320,
+   "limits": {
+    "cpu_m": 1600,
+    "mem_mb": 512
+   },
+   "threads": 2,
+   "fps_target": 5.0,
+   "frames": 149,
+   "window_s": 29.61,
+   "fps": 5.0,
+   "proc_ms_p50": 34.0,
+   "proc_ms_p90": 36.9,
+   "infer_ms_p50": 28.3,
+   "infer_ms_p90": 30.5,
+   "rss_mb_max": 118.3,
+   "cpu_pct": 29.3,
+   "via": "http",
+   "frame_wh": [
+    1280,
+    720
+   ],
+   "fps_capacity": 29.41,
+   "temp_c_max": 64.2,
+   "temp_c_start": 60.9,
+   "startup_s": {
+    "to_running": 2.4,
+    "to_first_result": 1.2
+   },
+   "ok": true
+  },
+  {
+   "measured_at": "2026-11-30T17:12:30+09:00",
+   "hw": "Raspberry Pi 5 Model B Rev 1.0",
+   "node": "pi7",
+   "model": "yolo26n_seg_cpu",
+   "function": "segmentation",
+   "imgsz": 320,
+   "limits": {
+    "cpu_m": 1500,
+    "mem_mb": 512
+   },
+   "threads": 2,
+   "fps_target": 5.0,
+   "frames": 150,
+   "window_s": 29.86,
+   "fps": 4.99,
+   "proc_ms_p50": 71.6,
+   "proc_ms_p90": 79.6,
+   "infer_ms_p50": 67.2,
+   "infer_ms_p90": 75.0,
+   "rss_mb_max": 141.3,
+   "cpu_pct": 65.2,
+   "via": "http",
+   "frame_wh": [
+    1280,
+    720
+   ],
+   "fps_capacity": 13.97,
+   "temp_c_max": 73.6,
+   "temp_c_start": 63.1,
+   "startup_s": {
+    "to_running": 4.5,
+    "to_first_result": 0.0
+   },
+   "ok": true
+  },
+  {
+   "measured_at": "2026-11-30T17:13:19+09:00",
+   "hw": "Raspberry Pi 5 Model B Rev 1.0",
+   "node": "pi7",
+   "model": "yoloe26n_vocab_cpu",
+   "function": "zeroshot_detect",
+   "imgsz": 320,
+   "limits": {
+    "cpu_m": 1200,
+    "mem_mb": 512
+   },
+   "threads": 2,
+   "fps_target": 5.0,
+   "frames": 66,
+   "window_s": 13.01,
+   "fps": 5.0,
+   "proc_ms_p50": 96.5,
+   "proc_ms_p90": 99.8,
+   "infer_ms_p50": 92.2,
+   "infer_ms_p90": 94.8,
+   "rss_mb_max": 141.1,
+   "cpu_pct": 63.8,
+   "via": "http",
+   "frame_wh": [
+    1280,
+    720
+   ],
+   "fps_capacity": 10.36,
+   "log_tail": [
+    "\u001b[0;93m2026-11-30 17:13:23.048559424 [W:onnxruntime:Default, device_discovery.cc:211 DiscoverDevicesForPlatform] GPU device discovery failed: device_discovery.cc:91 ReadFileContents Failed to open file: \"/sys/class/drm/card1/device/vendor\"\u001b[m",
+    "17:13:23 실행기 yoloe26n_vocab_cpu 준비 111 ms (threads 2)",
+    "17:13:23 기기 단계 zeroshot_detect · 소스 bench-pi7 · 모델 yoloe26n_vocab_cpu (segment) · 5.0 fps · 입력 http://100.64.0.7:8090/stream/1 → device_stage:bench-pi7:zeroshot_detect · 하트비트 cpu_telemetry:bench.pi7.yoloe26n_vocab_cpu"
+   ],
+   "temp_c_max": 75.7,
+   "temp_c_start": 66.4,
+   "startup_s": {
+    "to_running": 2.5,
+    "to_first_result": 1.2
+   },
+   "ok": false,
+   "error": "13초(66 프레임) 재다가 SoC 75.7°C — 그 노드 시험 중단 규칙으로 멈춤. 수치는 13초 창의 것",
+   "partial": true
+  },
+  {
+   "measured_at": "2026-11-30T17:13:51+09:00",
+   "hw": "Raspberry Pi 5 Model B Rev 1.0",
+   "node": "pi7",
+   "model": "da3_small_cpu",
+   "function": "depth_estimate",
+   "imgsz": null,
+   "limits": {
+    "cpu_m": 1200,
+    "mem_mb": 512
+   },
+   "threads": 2,
+   "fps_target": 5.0,
+   "frames": 2,
+   "window_s": 0.72,
+   "fps": 1.4,
+   "proc_ms_p50": 708.3,
+   "proc_ms_p90": 746.0,
+   "infer_ms_p50": 670.1,
+   "infer_ms_p90": 707.2,
+   "rss_mb_max": 283.7,
+   "cpu_pct": 97.3,
+   "via": "http",
+   "frame_wh": [
+    1280,
+    720
+   ],
+   "fps_capacity": 1.41,
+   "log_tail": [
+    "\u001b[0;93m2026-11-30 17:13:56.288843996 [W:onnxruntime:Default, device_discovery.cc:211 DiscoverDevicesForPlatform] GPU device discovery failed: device_discovery.cc:91 ReadFileContents Failed to open file: \"/sys/class/drm/card1/device/vendor\"\u001b[m",
+    "17:13:57 실행기 da3_small_cpu 준비 1621 ms (threads 2)",
+    "17:13:57 기기 단계 depth_estimate · 소스 bench-pi7 · 모델 da3_small_cpu (depth) · 5.0 fps · 입력 http://100.64.0.7:8090/stream/1 → device_stage:bench-pi7:depth_estimate · 하트비트 cpu_telemetry:bench.pi7.da3_small_cpu"
+   ],
+   "temp_c_max": 75.7,
+   "temp_c_start": 68.1,
+   "startup_s": {
+    "to_running": 2.5,
+    "to_first_result": 3.6
+   },
+   "ok": false,
+   "error": "앞 모델(yoloe)에서 이미 75.7°C — 시험기가 노드를 멈추지 않고 이 모델을 시작했다가 0.7초 만에 온도로 멈춤 (2 프레임뿐: proc_ms 는 참고값, fps 는 1000/proc_ms 로 본 여력). 그 뒤 시험기를 고쳐 남은 모델은 건너뛰게 했다",
+   "input": 308,
+   "partial": true
+  },
+  {
+   "measured_at": "2026-11-30T17:14:40+09:00",
+   "hw": "Raspberry Pi 3 Model B Rev 1.2",
+   "node": "pi13",
+   "model": "yolo26n_ncnn",
+   "function": "object_detect",
+   "imgsz": 320,
+   "limits": {
+    "cpu_m": 1600,
+    "mem_mb": 512
+   },
+   "threads": 2,
+   "fps_target": 5.0,
+   "frames": 90,
+   "window_s": 30.34,
+   "fps": 2.93,
+   "proc_ms_p50": 310.1,
+   "proc_ms_p90": 345.3,
+   "infer_ms_p50": 285.5,
+   "infer_ms_p90": 317.3,
+   "rss_mb_max": 132.8,
+   "cpu_pct": 151.7,
+   "via": "http",
+   "frame_wh": [
+    1280,
+    720
+   ],
+   "fps_capacity": 3.22,
+   "temp_c_max": 65.5,
+   "temp_c_start": 56.9,
+   "startup_s": {
+    "to_running": 2.5,
+    "to_first_result": 13.5
+   },
+   "ok": true
+  },
+  {
+   "measured_at": "2026-11-30T17:15:43+09:00",
+   "hw": "Raspberry Pi 3 Model B Rev 1.2",
+   "node": "pi13",
+   "model": "yolo26n_seg_cpu",
+   "function": "segmentation",
+   "imgsz": 320,
+   "limits": {
+    "cpu_m": 1500,
+    "mem_mb": 512
+   },
+   "threads": 2,
+   "fps_target": 5.0,
+   "frames": 43,
+   "window_s": 29.93,
+   "fps": 1.4,
+   "proc_ms_p50": 680.4,
+   "proc_ms_p90": 718.7,
+   "infer_ms_p50": 655.2,
+   "infer_ms_p90": 690.3,
+   "rss_mb_max": 139.0,
+   "cpu_pct": 146.9,
+   "via": "http",
+   "frame_wh": [
+    1280,
+    720
+   ],
+   "fps_capacity": 1.47,
+   "temp_c_max": 67.7,
+   "temp_c_start": 62.8,
+   "startup_s": {
+    "to_running": 4.8,
+    "to_first_result": 12.7
+   },
+   "ok": true
+  },
+  {
+   "measured_at": "2026-11-30T17:16:49+09:00",
+   "hw": "Raspberry Pi 3 Model B Rev 1.2",
+   "node": "pi13",
+   "model": "yoloe26n_vocab_cpu",
+   "function": "zeroshot_detect",
+   "imgsz": 320,
+   "limits": {
+    "cpu_m": 1200,
+    "mem_mb": 512
+   },
+   "threads": 2,
+   "fps_target": 5.0,
+   "frames": 36,
+   "window_s": 30.19,
+   "fps": 1.16,
+   "proc_ms_p50": 834.4,
+   "proc_ms_p90": 882.5,
+   "infer_ms_p50": 809.3,
+   "infer_ms_p90": 857.8,
+   "rss_mb_max": 138.9,
+   "cpu_pct": 118.3,
+   "via": "http",
+   "frame_wh": [
+    1280,
+    720
+   ],
+   "fps_capacity": 1.2,
+   "temp_c_max": 67.7,
+   "temp_c_start": 64.5,
+   "startup_s": {
+    "to_running": 2.8,
+    "to_first_result": 13.3
+   },
+   "ok": true
+  },
+  {
+   "measured_at": "2026-11-30T17:17:53+09:00",
+   "hw": "Raspberry Pi 3 Model B Rev 1.2",
+   "node": "pi13",
+   "model": "da3_small_cpu",
+   "function": "depth_estimate",
+   "imgsz": null,
+   "limits": {
+    "cpu_m": 1200,
+    "mem_mb": 512
+   },
+   "threads": 2,
+   "fps_target": 5.0,
+   "frames": 6,
+   "window_s": 27.76,
+   "fps": 0.18,
+   "proc_ms_p50": 5499.5,
+   "proc_ms_p90": 5556.0,
+   "infer_ms_p50": 5300.0,
+   "infer_ms_p90": 5341.8,
+   "rss_mb_max": 275.6,
+   "cpu_pct": 118.1,
+   "via": "http",
+   "frame_wh": [
+    1280,
+    720
+   ],
+   "fps_capacity": 0.18,
+   "temp_c_max": 68.2,
+   "temp_c_start": 65.5,
+   "startup_s": {
+    "to_running": 2.7,
+    "to_first_result": 32.4
+   },
+   "ok": true,
+   "input": 308
+  },
+  {
+   "measured_at": "2026-11-30T17:14:40+09:00",
+   "hw": "Raspberry Pi 3 Model B Rev 1.2",
+   "node": "pi12",
+   "model": "yolo26n_ncnn",
+   "function": "object_detect",
+   "imgsz": 320,
+   "limits": {
+    "cpu_m": 1600,
+    "mem_mb": 512
+   },
+   "threads": 2,
+   "fps_target": 5.0,
+   "frames": 91,
+   "window_s": 30.6,
+   "fps": 2.94,
+   "proc_ms_p50": 313.0,
+   "proc_ms_p90": 353.2,
+   "infer_ms_p50": 288.0,
+   "infer_ms_p90": 326.0,
+   "rss_mb_max": 132.8,
+   "cpu_pct": 151.3,
+   "via": "http",
+   "frame_wh": [
+    1280,
+    720
+   ],
+   "fps_capacity": 3.19,
+   "temp_c_max": 65.5,
+   "temp_c_start": 58.5,
+   "startup_s": {
+    "to_running": 2.5,
+    "to_first_result": 13.5
+   },
+   "ok": true
+  },
+  {
+   "measured_at": "2026-11-30T17:15:43+09:00",
+   "hw": "Raspberry Pi 3 Model B Rev 1.2",
+   "node": "pi12",
+   "model": "yolo26n_seg_cpu",
+   "function": "segmentation",
+   "imgsz": 320,
+   "limits": {
+    "cpu_m": 1500,
+    "mem_mb": 512
+   },
+   "threads": 2,
+   "fps_target": 5.0,
+   "frames": 44,
+   "window_s": 30.3,
+   "fps": 1.42,
+   "proc_ms_p50": 676.1,
+   "proc_ms_p90": 729.5,
+   "infer_ms_p50": 651.3,
+   "infer_ms_p90": 703.4,
+   "rss_mb_max": 139.4,
+   "cpu_pct": 146.8,
+   "via": "http",
+   "frame_wh": [
+    1280,
+    720
+   ],
+   "fps_capacity": 1.48,
+   "temp_c_max": 68.8,
+   "temp_c_start": 63.9,
+   "startup_s": {
+    "to_running": 2.6,
+    "to_first_result": 13.7
+   },
+   "ok": true
+  },
+  {
+   "measured_at": "2026-11-30T17:16:47+09:00",
+   "hw": "Raspberry Pi 3 Model B Rev 1.2",
+   "node": "pi12",
+   "model": "yoloe26n_vocab_cpu",
+   "function": "zeroshot_detect",
+   "imgsz": 320,
+   "limits": {
+    "cpu_m": 1200,
+    "mem_mb": 512
+   },
+   "threads": 2,
+   "fps_target": 5.0,
+   "frames": 36,
+   "window_s": 30.23,
+   "fps": 1.16,
+   "proc_ms_p50": 835.7,
+   "proc_ms_p90": 894.3,
+   "infer_ms_p50": 806.6,
+   "infer_ms_p90": 869.1,
+   "rss_mb_max": 139.3,
+   "cpu_pct": 118.8,
+   "via": "http",
+   "frame_wh": [
+    1280,
+    720
+   ],
+   "fps_capacity": 1.2,
+   "temp_c_max": 68.8,
+   "temp_c_start": 65.5,
+   "startup_s": {
+    "to_running": 5.1,
+    "to_first_result": 12.1
+   },
+   "ok": true
+  },
+  {
+   "measured_at": "2026-11-30T17:17:53+09:00",
+   "hw": "Raspberry Pi 3 Model B Rev 1.2",
+   "node": "pi12",
+   "model": "da3_small_cpu",
+   "function": "depth_estimate",
+   "imgsz": null,
+   "limits": {
+    "cpu_m": 1200,
+    "mem_mb": 512
+   },
+   "threads": 2,
+   "fps_target": 5.0,
+   "frames": 6,
+   "window_s": 27.74,
+   "fps": 0.18,
+   "proc_ms_p50": 5506.8,
+   "proc_ms_p90": 5570.6,
+   "infer_ms_p50": 5291.3,
+   "infer_ms_p90": 5354.1,
+   "rss_mb_max": 276.5,
+   "cpu_pct": 118.1,
+   "via": "http",
+   "frame_wh": [
+    1280,
+    720
+   ],
+   "fps_capacity": 0.18,
+   "temp_c_max": 69.3,
+   "temp_c_start": 65.5,
+   "startup_s": {
+    "to_running": 5.0,
+    "to_first_result": 30.7
+   },
+   "ok": true,
+   "input": 308
+  }
+ ]
+}

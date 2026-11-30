@@ -18,7 +18,7 @@
 ## 0. 무엇이 필요한가
 
 - **WSL(Ubuntu) 안의 docker-ce**. Docker Desktop(Windows)은 권하지 않는다 — host 네트워크가 제한적이라
-  파이(테일넷)에서 영상을 못 당기고 대역폭 측정도 안 된다 (계획 §3).
+  파이(테일넷)에서 영상을 못 당기고 대역폭 측정도 안 된다.
   없으면 한 줄로 깐다(sudo 가 필요하다):
 
   ```bash
@@ -130,11 +130,11 @@ curl -s http://127.0.0.1:10011/health   # 소스(pi13)마다 포트가 다르다
 | `could not select device driver ... gpu` | NVIDIA 컨테이너 툴킷이 없다 | `vision-gpu` 를 빼고 `core` 만 띄운다. 툴킷은 `sudo bash tools/docker/install_docker_wsl.sh` 가 깐다 |
 | `pull access denied ... ds-vision-gpu-base` | GPU 베이스 이미지를 아직 안 만들었다 | §1-4 의 첫 줄을 먼저 돌린다 |
 | `pi13 주소가 없습니다` | `config/hosts.json` 이 없거나 비어 있다 | §0 의 `cp config/hosts.example.json config/hosts.json` |
-| 첫 화면에 `GPU: 없음` · `docker 없음` | ds-core 컨테이너에는 `nvidia-smi` 도 `docker` 명령도 **일부러** 없다(docker 소켓을 주지 않는다 — 계획 §5). 호스트에 GPU 가 있어도 이렇게 보인다 | GPU 가 보이는지는 `vision-gpu` 컨테이너의 첫 화면에서 본다. 호스트 쪽 판단은 `./venv/bin/python -m ds_resources.cli preflight` |
+| 첫 화면에 `GPU: 없음` · `docker 없음` | ds-core 컨테이너에는 `nvidia-smi` 도 `docker` 명령도 **일부러** 없다(docker 소켓을 주지 않는다). 호스트에 GPU 가 있어도 이렇게 보인다 | GPU 가 보이는지는 `vision-gpu` 컨테이너의 첫 화면에서 본다. 호스트 쪽 판단은 `./venv/bin/python -m ds_resources.cli preflight` |
 | 첫 화면의 「더 깔면 되는 것」에 가중치가 안 보인다 | 그 줄은 호스트 venv 가 있을 때만 나온다(받는 명령이 호스트 것이라서) | 바로 아래 「컨테이너에서 더 읽을 것」이 받는 길을 적어 준다 |
 | 로그에 `쓸 수 있는 모델이 없음` | 가중치가 없다 | **호스트에서** `./venv/bin/python tools/fetch_models.py --models <선택지>`. `models/` 는 컨테이너에 읽기 전용으로 들어가므로 컨테이너 안에서는 받을 수 없다 |
 | `address already in use` | 그 포트를 이미 쓰는 것이 있다 (옛 WSL 창 방식 · 다른 Redis) | `docker compose --profile core down` 하고 옛 창(`tools/ds_stop.sh`)을 먼저 끈다 |
-| `다른 오케스트레이터가 이미 돌고 있습니다` | 호스트 venv 쪽 비전이 돌고 있다 | 둘 중 하나만 둔다. `state/` 를 바인드 마운트한 덕에 **같은 GPU 를 두 번 띄우지는 않는다**(계획 §6) |
+| `다른 오케스트레이터가 이미 돌고 있습니다` | 호스트 venv 쪽 비전이 돌고 있다 | 둘 중 하나만 둔다. `state/` 를 바인드 마운트한 덕에 **같은 GPU 를 두 번 띄우지는 않는다** |
 | STATUS 가 `unhealthy` | 감독자가 보고를 못 쓰고 있다 | `docker compose logs core` 와 `cat state/reported_core.json` |
 | 로그 시각이 이상하다 | 시간대 | `.env` 에 `TZ=Asia/Seoul` (기본값이다) |
 
@@ -155,7 +155,7 @@ curl -s http://127.0.0.1:10011/health   # 소스(pi13)마다 포트가 다르다
 > **이 기기에서 확인하지 못한 것:** 이 기기에는 NVIDIA 컨테이너 툴킷이 없다. 그래서 `vision-gpu` 는
 > **compose 설정 검사까지만** 확인했다. **GPU 이미지 빌드와 컨테이너 안에서 GPU 가 보이는지는 확인하지 못했다.**
 > 툴킷이 있는 기기에서 `docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu24.04 nvidia-smi` 가 먼저 되는지 보고,
-> 그 뒤 계획 D5(컨테이너에서 `gpu_context_mb` 다시 재기)를 해야 한다.
+> 그 뒤 컨테이너에서 `gpu_context_mb` 를 다시 잰다.
 
 ---
 
@@ -227,5 +227,5 @@ bash docker/device-runner/build.sh --push             # arm64 + amd64 → 127.0.
 
 가시화는 소스 포트의 HTTP(`/frame` · `/stream` · `/state` · `/vision` · `/health` · 스캔 창구)와
 Redis `:6380` 으로만 붙는다. 컨테이너는 **host 네트워크**라 주소도 포트도 지금과 같고, 스트림 이름 · 칸 · 형식도
-그대로다(칸 추가만 있다). 그래서 가시화 쪽은 아무것도 고치지 않는다 (계획 §11).
+그대로다(칸 추가만 있다). 그래서 가시화 쪽은 아무것도 고치지 않는다.
 바뀌지 않았는지 확인하는 검사가 따로 있다: `./venv/bin/python tools/contract_check.py`.

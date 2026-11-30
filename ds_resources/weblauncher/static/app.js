@@ -1,4 +1,4 @@
-// 데이터 스트림 웹 런처 (2026-11-25, Docker 계획 D7) — tools/launcher/launcher.ps1 과 같은 화면 · 같은 규칙.
+// 데이터 스트림 웹 런처 — tools/launcher/launcher.ps1 과 같은 화면 · 같은 규칙.
 // 화면 상태(ui)는 런처 settings.json 과 같은 모양이다. 프로필은 서버(ds_resources/weblauncher/profile.py)가 만든다.
 // 바꾸면 1초 뒤 원하는 상태를 다시 쓴다(실행 중이면 감독자가 반영). 실행 · 끄기는 running 칸만 바꾼다.
 "use strict";

@@ -606,7 +606,7 @@ models:
         unconfirmed_class: unconfirmed
 
   # ── UniDepth V2 (metric depth, m) ─────────────────────────────────────────
-  # ── targeted — 지정 클래스 탐지 (2026-11-23, 탐지대상_런처_계획_261123.md) ─────────
+  # ── targeted — 지정 클래스 탐지 ─────────────────────────────────────────
   # 대상 · 근거는 vision/assets/targets/<이름>.json 과 런처 프로필(--profile)이 정한다.
   # 이 칸은 **기본값**이다: 프로필이 대상을 안 주면 targets, 거리를 안 주면 distance.
   # 근거 정의 · 사용 가능 판정은 vision/cue_catalog.py, 판정은 vision/target_assess.py.
@@ -790,7 +790,7 @@ fusion:
 #          · lat · lon (도, WGS84) · alt_m (해발) 을 results.jsonl 과 vision_stream result 에 붙인다.
 # 프레임마다 pose(쓴 드론 위치·자세 + dt_s) · frame_ts · geo_status 도 붙인다.
 #   geo_status: ok | no_fix (gps.fix_type < min_fix_type → ned_m 까지만) | no_attitude | no_state | stale_state
-# 위치·자세: 브리지 MQTT state (도·m·도, GPS_단위_정리_261002.md). 프레임 sender.ts 와 ts 가 가장 가까운 것
+# 위치·자세: 브리지 MQTT state (도·m·도). 프레임 sender.ts 와 ts 가 가장 가까운 것
 #   live = Redis state_stream:<기기> · 저장된 이미지 = <실행>/states.jsonl
 geo:
   enabled: true

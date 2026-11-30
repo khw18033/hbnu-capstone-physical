@@ -87,7 +87,12 @@ for line in "${ALL[@]}"; do
         if [ "$taint" = 1 ]; then kubectl taint node "$name" "ds.role=$role:NoSchedule" --overwrite >/dev/null 2>&1 || true; fi
     fi
     if [ "$step" = registry ] || [ "$step" = all ]; then
-        log "$name: 레지스트리 $REGISTRY — $(rsudo "$name" registry "$REGISTRY")"
+        # 이미 같은 내용이면 root 없이 읽어 끝낸다 — 비밀번호 sudo 인 파이(pi7 등)도 PI_SUDO_PASS 없이 확인된다
+        if [ "$("${SSH[@]}" "$PI_USER@$name" "bash /tmp/pi_node.sh registry-same $REGISTRY" 2>/dev/null)" = same ]; then
+            log "$name: 레지스트리 $REGISTRY — same"
+        else
+            log "$name: 레지스트리 $REGISTRY — $(rsudo "$name" registry "$REGISTRY")"
+        fi
     fi
     if [ "$step" = caps ] || [ "$step" = all ]; then
         # 파이에서 특성 · 온도를 읽어(읽기만) 이 기기의 kubectl 로 올린다 — 파이에는 kubectl 이 없다.

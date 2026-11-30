@@ -1,6 +1,6 @@
-"""감독자 — 원하는 상태(ds_desired/1)와 실제를 맞춘다 (D6, 2026-11-25).
+"""감독자 — 원하는 상태(ds_desired/1)와 실제를 맞춘다.
 
-Docker 계획 §5. 런처(WinForms · 웹)는 원하는 상태만 쓰고, 감독자가 프로세스를 띄우고 끈다.
+런처(WinForms · 웹)는 원하는 상태만 쓰고, 감독자가 프로세스를 띄우고 끈다.
 컨테이너마다 하나(역할별), 지금 기기에서는 WSL venv 에서 런처 창 대신 하나를 띄워도 된다.
 
   python -m ds_resources.supervisor --role core|vision|all [--redis URL] [--poll 2] [--state-dir 폴더]

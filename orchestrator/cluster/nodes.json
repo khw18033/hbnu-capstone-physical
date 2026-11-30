@@ -8,9 +8,10 @@
     {"name": "pi10", "role": "robot",  "source": "a2"},
     {"name": "ds5",  "role": "robot",  "source": "drone2"},
     {"name": "pi6",  "role": "sensor", "source": "realsense"},
-    {"name": "pi13", "role": "small",  "source": "pi13"}
+    {"name": "pi13", "role": "small",  "source": "pi13"},
+    {"name": "pi12", "role": "small",  "source": "pi12"}
   ],
-  "excluded": ["pi11", "pi12", "pi3"],
+  "excluded": ["pi11", "pi3"],
   "taint_roles": ["robot", "small"],
   "registry_port": 5000
 }

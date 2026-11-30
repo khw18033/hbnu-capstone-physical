@@ -175,7 +175,7 @@ function Hook-SourcesAuto {
         $w = New-Object System.Windows.Forms.Label
         $w.AutoSize = $true
         $w.MaximumSize = New-Object System.Drawing.Size(572, 0)          # 길면 줄을 바꾼다
-        $w.ForeColor = [System.Drawing.Color]::FromArgb(150, 60, 0)
+        $w.ForeColor = $script:Theme.warnFg
         $w.Visible = $false
         $gStream.Controls.Add($w)
         $script:SrcAutoWhy = $w

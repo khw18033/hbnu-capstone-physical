@@ -77,10 +77,10 @@ results.jsonl 한 줄 (v2 비전 결과, 규약 §3-6)
 
 실행 순서 (저장소 루트에서. 2026-10-01 이 PC 에서 실측 확인)
   # 0) 전용 Redis :6380. WSL 을 재시작하면 꺼지므로 그때마다 다시 띄운다
-  #    이 PC 의 서버·비전은 127.0.0.1 로, tailnet 의 다른 기기는 100.114.96.78(이 PC tailscale 주소)로 구독한다
+  #    이 PC 의 서버·비전은 127.0.0.1 로, tailnet 의 다른 기기는 100.64.0.1(이 PC tailscale 주소)로 구독한다
   #    비밀번호가 없어 protected-mode 를 끈다 — tailscale0 에만 6380 을 열었다 (ufw). 인터넷 쪽에는 열지 말 것
-  redis-server --port 6380 --bind "127.0.0.1 100.114.96.78" --protected-mode no --save "" --appendonly no --daemonize yes
-  #    다른 기기에서 읽기: redis.Redis.from_url("redis://100.114.96.78:6380/0")
+  redis-server --port 6380 --bind "127.0.0.1 100.64.0.1" --protected-mode no --save "" --appendonly no --daemonize yes
+  #    다른 기기에서 읽기: redis.Redis.from_url("redis://100.64.0.1:6380/0")
 
   # 1) 터미널 1 — 스트림 서버 (로봇·드론 주소는 config/hosts.json, 옛 이름 hosts.local.json)
   . <venv>/bin/activate          # 저장소의 venv (또는 컨테이너의 python)
@@ -2619,7 +2619,7 @@ def _depth_tracker(dspec, share=None):
 
 
 class TargetedRunner:
-    """**지정 클래스 탐지** — 대상 · 근거를 프로필에서 받는다(탐지대상_런처_계획_261123.md).
+    """**지정 클래스 탐지** — 대상 · 근거를 프로필에서 받는다.
 
     후보: YOLOE 텍스트 arm(대상 문구 + 미끼) · YOLOE prompt-free arm(대상 free_vocab, 선택) ·
           학습 검출기(demo_box). OVD(YOLO-World · GroundingDINO)는 **후보를 내지 않고** 판정의
@@ -4962,7 +4962,7 @@ def normalize(values, allowed, aliases, what):
 
 
 def load_config(path):
-    """설정 읽기 (D1, 2026-11-25). 기본 파일이면 config/vision_config.local.yaml 을 덮어쓴다.
+    """설정 읽기. 기본 파일이면 config/vision_config.local.yaml 을 덮어쓴다.
     models/… · external/… 상대 경로는 DS_HOME(기본 저장소 루트) 기준 절대 경로로 푼다.
     data_root 의 상대 경로는 DS_HOME 기준(서버 --save 기본값과 같다). ./ · ../ 로 시작하면 예전처럼 이 config 파일 기준."""
     path = Path(path).expanduser().resolve()
@@ -4999,7 +4999,7 @@ def main():
     ap.add_argument("--watch", action="store_true",
                     help="[저장된 이미지] 끝나도 멈추지 않고 새로 저장되는 프레임을 계속 처리")
     ap.add_argument("--list", action="store_true", help="기기·실행 폴더·프레임 수만 보여 주고 끝낸다")
-    g = ap.add_argument_group("지정 클래스 탐지 · 오버레이 (탐지대상_런처_계획_261123.md)")
+    g = ap.add_argument_group("지정 클래스 탐지 · 오버레이")
     g.add_argument("--profile", metavar="파일", help="프로필 JSON (런처가 만든다). live 에서는 바뀌면 바로 반영")
     ap.add_argument("--device-models", nargs="+", metavar="기기=모델[,모델]",
                     help="live 기기마다 돌릴 모델 (--models 는 이 프로세스에 올릴 합집합). 적지 않은 기기는 --models 전부. "

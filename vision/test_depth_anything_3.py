@@ -1,6 +1,6 @@
 """Depth Anything 3 runner · 거리 단계 연결.
 
-  DS_HOME=/home/khw67/data_stream python -m pytest vision/test_depth_anything_3.py -q
+  DS_HOME=<저장소 경로> python -m pytest vision/test_depth_anything_3.py -q
 
 가중치(models/da3-*)나 외부 코드(external/Depth-Anything-3)가 없으면 GPU 시험은 건너뛴다.
 가벼운 시험(입력 크기 · DA3 판별 · kind 고르기)은 torch 없이 돈다.

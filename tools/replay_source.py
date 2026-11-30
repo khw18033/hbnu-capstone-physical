@@ -39,7 +39,7 @@ stream_data/<소스>/<실행>/ (frames/*.jpg + frames.jsonl + states.jsonl) 을 
   Ctrl+C(SIGINT) · SIGTERM 이면 깨끗이 멈춘다. --seconds N 이면 N초 뒤에 끝낸다. --loop 가 없으면 끝까지 한 번만.
   끝에 소스마다 보낸 장 · 상태 수와 (redis 모드) 스트림 길이를 찍는다. --json 이면 그 요약을 JSON 한 줄로.
 
-끝까지 (파이 없이) — 자세한 명령은 data_stream_가이드.md 「파이 없이 끝까지 시험」
+끝까지 (파이 없이) — 자세한 명령은 이 파일 맨 위 주석
   A) Redis 로만:   replay_source.py --source pi12 --source robot1 --loop
                    → vision/vision_infer.py -d pi12 robot1 (live) · device_stage.py --source pi12 --camera-url none
   B) 진짜 서버로:  server_stream_multi_source.py --on pi12 robot1 --no-pull --save /tmp/ds_replay
@@ -559,7 +559,7 @@ def trim(r, names, real):
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description="녹화 장으로 살아 있는 소스를 흉내 낸다 (파이 없이 끝까지 시험)",
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
-                                 epilog="자세한 설명은 파일 맨 위 주석 · data_stream_가이드.md 「파이 없이 끝까지 시험」")
+                                 epilog="자세한 설명은 파일 맨 위 주석")
     ap.add_argument("--source", action="append", required=True, metavar="소스",
                     help="녹화 소스 (stream_data/<소스>). 여러 번 주면 함께 흘린다")
     ap.add_argument("--run", action="append", metavar="실행",

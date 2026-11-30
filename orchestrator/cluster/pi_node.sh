@@ -6,6 +6,7 @@
 #   cgroup                      부팅 줄에 cgroup_memory=1 cgroup_enable=memory 를 더한다 (재부팅 필요하면 "changed")
 #   join <ver> <url> <name> <ip> <role> <taint 0|1>   k3s agent 설치 — 토큰은 표준입력 첫 줄
 #   registry <host:port>        사설 레지스트리(http)를 containerd 미러로 등록. 바뀌었을 때만 k3s-agent 재시작 ("changed" | "same")
+#   registry-same <host:port>   root 없이 읽기만 — 이미 그 내용이면 "same", 아니면 "differ" (같으면 sudo 를 묻지 않으려고)
 #   caps                        이 파이의 특성 · 온도를 key=value 로 낸다 (읽기만 — 아무것도 고치지 않는다).
 #                               kubectl 은 서버에만 있으니 cluster_up.sh caps 가 이 값을 라벨 · 애너테이션으로 올린다.
 set -euo pipefail
@@ -14,14 +15,19 @@ SVC_ENV=/etc/systemd/system/k3s-agent.service.env
 
 current_url() { grep -h '^K3S_URL' "$SVC_ENV" 2>/dev/null | cut -d= -f2- | tr -d "'\"" || true; }
 
+registry_want() {  # registries.yaml 에 들어갈 내용 — registry · registry-same 이 같은 글을 본다
+    printf '%s\n' "# data_stream 사설 레지스트리 (테일넷 http) — cluster_up.sh registry 가 쓴다" \
+        "mirrors:" "  \"$1\":" "    endpoint:" "      - \"http://$1\""
+}
+
 case "$cmd" in
+registry-same)
+    f=/etc/rancher/k3s/registries.yaml
+    if [ -r "$f" ] && [ "$(cat "$f")" = "$(registry_want "$1")" ]; then echo "same"; else echo "differ"; fi
+    ;;
 registry)
     reg="$1"; f=/etc/rancher/k3s/registries.yaml
-    want="# data_stream 사설 레지스트리 (테일넷 http) — Docker 계획 D8. cluster_up.sh registry 가 쓴다
-mirrors:
-  \"$reg\":
-    endpoint:
-      - \"http://$reg\""
+    want="$(registry_want "$reg")"
     if [ -f "$f" ] && [ "$(cat "$f")" = "$want" ]; then echo "same"; exit 0; fi
     mkdir -p /etc/rancher/k3s
     [ -f "$f" ] && cp "$f" "$f.bak_$(date +%y%m%d_%H%M%S)"
@@ -108,5 +114,5 @@ caps)
     exit 0
     ;;
 *)
-    echo "사용법: $0 check | remove-old <url> | cgroup | join <ver> <url> <name> <ip> <role> <taint> | caps" >&2; exit 2;;
+    echo "사용법: $0 check | remove-old <url> | cgroup | join <ver> <url> <name> <ip> <role> <taint> | registry <host:port> | registry-same <host:port> | caps" >&2; exit 2;;
 esac

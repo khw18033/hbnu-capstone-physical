@@ -692,3 +692,174 @@ def test_server_without_gpu_budget_runs_heavy_sources_at_target_fps():
     big = {"targeted": {"need_mb": 9000, "basis": "measured", "p90_ms": {"cam360": 1800.0}}}
     out = pl.plan(req(G(["targeted"], ["cam360"])), {"nodes": [gpu_node()], "costs": big}, "h", "wsl")
     assert out["refused"][0]["code"] == "gpu_mem"                           # 물리 한계(GPU 메모리)는 그대로
+
+
+# ================================================================ 기기 단계 막힘 원인 (2026-11-30, 자동자원배분_점검_261127)
+def _pi3(name="pi13", source="pi13", mem_now=536.0, cpu_now=390.0, **kw):
+    """자원표의 Pi 3 Model B — 4코어 A53 · RAM 905 MB (role small). mem_now 536 은 pi13 실측(2026-11-30)"""
+    return dict({"name": name, "role": "small", "ready": True, "stale": False, "source": source,
+                 "cpu_alloc_m": 4000.0, "mem_alloc_mb": 905.0, "cpu_now_m": cpu_now, "mem_now_mb": mem_now,
+                 "caps": {"arch": "arm64", "sensors": ["camera"], "accel": "none",
+                          "model": "Raspberry Pi 3 Model B Rev 1.2"}, "thermal": {}, "net": {}}, **kw)
+
+
+def _server(name="wsl", **kw):
+    """data_stream 기기 — 카메라는 없지만(sensors []) 모든 소스 영상을 camera_stream 으로 받고 있다"""
+    return dict({"name": name, "role": "gpu", "ready": True, "stale": False, "source": None,
+                 "cpu_alloc_m": 20000.0, "mem_alloc_mb": 15771.0, "cpu_now_m": 900.0, "mem_now_mb": 6000.0,
+                 "caps": {"arch": "amd64", "sensors": [], "accel": "gpu", "cores_reserved": 0},
+                 "gpus": [{"mem_total_mb": 6141.0, "mem_used_mb": 0.0}], "thermal": {}, "net": {}}, **kw)
+
+
+MEASURED = {"cpu_p95_m": 0, "mem_p95_mb": 0, "active_measured": True}
+
+
+def _robot7(**kw):
+    """pi7 — robot1 의 카메라 노드. 로봇 서비스 부하를 아직 못 쟀다(active_measured False — 제어 몫 보호)"""
+    return dict({"name": "pi7", "role": "robot", "ready": True, "stale": False, "source": "robot1",
+                 "cpu_alloc_m": 4000.0, "mem_alloc_mb": 8062.0, "cpu_now_m": 30.0, "mem_now_mb": 614.0,
+                 "service": {"cpu_p95_m": 0, "mem_p95_mb": 0, "active_measured": False},
+                 "caps": {"arch": "arm64"}, "thermal": {}, "net": {}}, **kw)
+
+
+#: 실제 레지스트리 모양을 줄인 기기 단계 (object_detect · targeted_detect) — 소스마다 펼친다
+DEV_REG = {"functions": {
+    "det": {"pattern": "cascade", "criticality": "mission", "trigger": "on_activity", "note": "기기 거름 → 서버 탐지",
+            "stages": {"device": {"optional": True, "needs": {"sensors": ["camera"]}, "cpu_m": 1600, "mem_mb": 512,
+                                  "fps": 2, "proc_ms": 400, "frame_kb": 120, "egress_kb": 0.05, "deadline_ms": 1000,
+                                  "roles": ["robot", "sensor", "small", "gpu"], "placement": "measured",
+                                  "image": "{registry}/ds-device-runner:abc", "command": [
+                                      "python", "/ds/vision/device_stage.py", "--model", "{slot.detector}",
+                                      "--imgsz", "320"],
+                                  "slots": {"detector": {"needs": ["detect"], "size": "small", "optional": True}}},
+                       "server": {"cpu_m": 500, "mem_mb": 2048, "roles": ["gpu"]}}},
+    "tgt": {"pattern": "cascade", "criticality": "mission", "trigger": "on_request", "note": "지정 물체 — 기기 실행체 없음",
+            "stages": {"device": {"optional": True, "needs": {"sensors": ["camera"]}, "cpu_m": 1200, "mem_mb": 512,
+                                  "roles": ["robot", "sensor", "small", "gpu"], "placement": "measured",
+                                  "image": None, "command": None},
+                       "server": {"cpu_m": 500, "mem_mb": 3072, "roles": ["gpu"]}}}}}
+#: 레지스트리 models 절 일부 (실제 값) — yolo26n_seg_cpu 134 MB · da3_small_cpu 254 MB
+DEV_MODELS = {"yolo26n_seg_cpu": {"mem_mb": 134, "bench": {"rss_mb": {"s": 134, "m": 229}}},
+              "da3_small_cpu": {"mem_mb": 254, "bench": {"rss_mb": {"s": 254, "m": 375}}}}
+
+
+def dev_stages(names, sources, model="yolo26n_seg_cpu"):
+    """컨트롤러 ready_stages 와 같은 셈 — 실행체(functions.executor) · 요청량(functions.size_stage)을 단다"""
+    from ds_resources import functions as fnc
+    placeable, _r, _o = fnc.expand(fnc.load(DEV_REG), names, sources=sources)
+    out = []
+    for st in placeable:
+        if st["stage"] == "device":
+            picks = {"detector": model} if st.get("slots") else {}
+            kind, why = fnc.executor(st, picks)
+            st = dict(fnc.size_stage(st, picks, DEV_MODELS), executor=kind, executor_why=why)
+        out.append(st)
+    return out
+
+
+def dplan(names, sources, nodes, model="yolo26n_seg_cpu"):
+    return pl.plan({"request_id": "r1", "functions": dev_stages(names, sources, model)},
+                   {"nodes": nodes, "costs": {}}, "h", "wsl")
+
+
+def test_pi3_takes_a_small_model_but_not_a_254mb_one():
+    """Pi 3(905 MB · 지금 536 MB 씀)에 134 MB 모델(× 1.5 = 201 MB)은 들어가고 254 MB 모델(381 MB)은 안 들어간다.
+    계약의 고정값(512 MB)이면 둘 다 막혔다 — 그것이 「pi13 CPU · 메모리 부족 (쓸 수 있는 몫 … 182 MB)」이었다"""
+    small = dplan(["det"], ["pi13"], [_pi3(), _server()])
+    u = [x for x in small["cpu_units"] if x["task"] == "det.device@pi13"][0]
+    assert u["node"] == "pi13" and u["requests"]["mem_mb"] == 201 and u["limits"]["mem_mb"] == 402
+    assert u["request_basis"]["model"] == "yolo26n_seg_cpu" and u["request_basis"]["basis"] == "model"
+    assert u["request_basis"]["declared"] == {"cpu_m": 1600, "mem_mb": 512}
+    big = dplan(["det"], ["pi13"], [_pi3()], model="da3_small_cpu")      # 서버 없이 — 파이만 본다
+    r = [x for x in big["refused"] if x["item"] == "cpu:det.device@pi13"][0]
+    assert r["code"] == "no_node" and r["skipped"] == {"pi13": "no_node"}
+    big = dplan(["det"], ["pi13"], [_pi3(), _server()], model="da3_small_cpu")
+    assert [x["node"] for x in big["cpu_units"] if x["task"] == "det.device@pi13"] == ["wsl"]   # 서버가 대안
+    # 몫: 905 − 536 − 905 × SMALL_MEM_HEADROOM(0.1) ≈ 278 MB — 201 은 들고 381 은 못 든다
+    _cpu, mem = pl._cpu_room(_pi3())
+    assert 201 <= mem < 381
+    # 기본 헤드룸(0.2)이었다면 작은 모델도 못 들었다 (188 < 201) — small 만 낮춘 근거
+    assert 905 - 536 - 905 * pl.CPU_HEADROOM < 201
+
+
+def test_small_headroom_does_not_touch_the_robot_control_share():
+    """로봇 노드의 제어 몫 보호(미측정이면 CPU 50% · 메모리 30%)와 기본 헤드룸은 그대로다"""
+    cpu, mem = pl._cpu_room(_robot7())
+    assert cpu == pytest.approx(4000 - 4000 * pl.ROBOT_UNMEASURED_CPU - 4000 * pl.CPU_HEADROOM)
+    assert mem == pytest.approx(8062 - 8062 * pl.ROBOT_UNMEASURED_MEM - 8062 * pl.CPU_HEADROOM)
+    out = dplan(["det"], ["robot1"], [_robot7()])        # 1600 m > 1200 m — 로봇 몫을 내주지 않는다
+    ref = {x["item"]: x for x in out["refused"]}     # 가벼운 단계부터 놓는다(2026-11-30) — 순서가 아니라 이름으로 본다
+    assert not out["cpu_units"] and ref["cpu:det.device@robot1"]["skipped"] == {"pi7": "no_node"}
+
+
+def test_a_source_stage_never_lands_on_another_sources_camera_node():
+    """점검 원인 2 재현: pi12 가 k3s 노드가 아니면 pi12 기기 단계는 pi7(robot1 의 카메라)에 놓였다.
+    이제 pi7 은 source_mismatch 로 빠지고, 그 영상을 이미 받는 서버가 대안이 된다(전송 0)"""
+    nodes = [_robot7(service=MEASURED), _server()]
+    out = dplan(["det"], ["pi12", "robot1"], nodes)
+    by = {u["task"]: u for u in out["cpu_units"]}
+    assert by["det.device@pi12"]["node"] == "wsl"                       # pi7 이 아니다
+    assert by["det.device@pi12"]["net_ms_per_frame"] == 0.0 and by["det.device@pi12"]["on_source_node"] is False
+    assert by["det.device@robot1"]["node"] == "pi7" and by["det.device@robot1"]["on_source_node"] is True
+    assert out["source_nodes"] == {"robot1": "pi7"}
+    t = pl.stage_task(dict(dev_stages(["det"], ["pi12"])[0], source_node=None))
+    ok, code, why = pl.eligible(t, nodes[0], "wsl")
+    assert (ok, code) == (False, "source_mismatch") and "pi12" in why
+    # 서버마저 없으면 놓을 곳이 없다 — 남의 카메라로 가지 않고 거절 (기능은 optional 이라 품질만 낮춤)
+    alone = dplan(["det"], ["pi12"], [_robot7(service=MEASURED)])
+    r = [x for x in alone["refused"] if x["item"] == "cpu:det.device@pi12"][0]
+    assert r["code"] == "source_mismatch" and r["skipped"] == {"pi7": "source_mismatch"}
+
+
+def test_the_sources_pi_wins_over_the_server_when_both_can_take_it():
+    """사용자 결정 — 같은 조건이면 소스의 카메라 노드(파이)를 서버보다 먼저. 서버 CPU 는 파이가 못 받을 때의 대안"""
+    out = dplan(["det"], ["pi13"], [_pi3(), _server()])
+    u = [x for x in out["cpu_units"] if x["task"] == "det.device@pi13"][0]
+    assert u["node"] == "pi13" and u["on_source_node"] is True and u["net_ms_per_frame"] == 0.0
+    assert "비교 측정 전" not in (u.get("reason") or "")                  # 측정 전 지름길로 서버에 얹지 않는다
+    t = pl.stage_task(dict(dev_stages(["det"], ["pi13"])[0], source_node="pi13"))
+    assert pl.score(t, _pi3(), None, "wsl") > pl.score(t, _server(), None, "wsl")
+    # 파이가 꽉 차면 서버로 (대안)
+    full = dplan(["det"], ["pi13"], [_pi3(mem_now=800.0), _server()])
+    assert [x["node"] for x in full["cpu_units"] if x["task"] == "det.device@pi13"] == ["wsl"]
+
+
+def test_frames_are_local_only_on_the_sources_own_node():
+    """_frames_local 은 그 소스의 카메라 노드일 때만 참 — 남의 카메라는 그 영상이 아니다"""
+    t = pl.stage_task(dict(dev_stages(["det"], ["pi12"])[0], source_node="pi12"))
+    assert pl._frames_local(t, _pi3("pi12", "pi12")) is True
+    assert pl._frames_local(t, _pi3("pi13", "pi13")) is False           # 카메라는 있지만 pi13 의 것
+    assert pl._net(t, _pi3("pi13", "pi13", net={"bw_mbps": 50.0}), "wsl")[0] > 0
+
+
+def test_a_device_stage_without_an_executor_is_not_placed():
+    """점검 원인 1 재현: 실행체 없는 기기 단계(tgt — image · command null)가 pi7 에 놓여 failed 가 됐다.
+    이제 놓지 않고(no_executor) optional 이라 기능은 degraded(server_only)"""
+    out = dplan(["tgt"], ["robot1"], [_robot7(service=MEASURED), _server()])
+    assert [u["task"] for u in out["cpu_units"]] == ["tgt.server"]
+    r = [x for x in out["refused"] if x["item"] == "cpu:tgt.device@robot1"][0]
+    assert r["code"] == "no_executor" and "실행체 없음" in r["reason"] and r["function"] == "tgt"
+    g = out["functions"]["tgt"]
+    assert g["verdict"] == "degraded" and g["quality"] == "server_only"
+
+
+def test_a_required_device_stage_without_an_executor_rejects_the_function():
+    from ds_resources import functions as fnc
+    reg = {"functions": {"twin": {"pattern": "split", "criticality": "mission", "trigger": "on_request", "note": "쌍",
+                                  "stages": {"device": {"cpu_m": 300, "mem_mb": 128, "roles": ["robot"]},
+                                             "server": {"cpu_m": 300, "mem_mb": 128, "roles": ["gpu"]}}}}}
+    placeable, _r, _o = fnc.expand(fnc.load(reg), ["twin"])
+    st = [dict(s, executor="none", executor_why="실행체 없음 — 계약만") if s["stage"] == "device" else s
+          for s in placeable]
+    out = pl.plan({"request_id": "r1", "functions": st}, {"nodes": [_robot7(), _server()], "costs": {}}, "h", "wsl")
+    assert out["functions"]["twin"]["verdict"] == "rejected" and out["cpu_units"] == []
+    assert {x["code"] for x in out["refused"]} == {"no_executor", "pair_incomplete"}
+
+
+def test_local_only_executor_stays_on_the_server():
+    t = {"task": "slice", "cpu_m": 200, "mem_mb": 64, "roles": ["small", "gpu"], "executor": "local"}
+    ok, code, _ = pl.eligible(t, _pi3(), "wsl")
+    assert (ok, code) == (False, "no_executor")
+    out = {"cpu_units": [], "refused": [], "degraded": []}
+    pl.place_cpu(t, [_pi3(), _server()], out, "wsl")
+    assert [u["node"] for u in out["cpu_units"]] == ["wsl"]

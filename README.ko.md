@@ -1,0 +1,445 @@
+# Physical-Project-mk2: 데이터 스트림
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+[English](README.md)
+
+[설치](#설치) • [빠른 시작](#빠른-시작) • [런처 사용법](#런처-사용법) • [외부 소스](#사용한-외부-소스) • [기능 확장](#기능-확장) • [문제 해결](#문제-해결) • [포트](#포트) • [보안](#보안) • [갤러리](#갤러리)
+
+[![데이터 스트림](docs/assets/readme-hero.jpg)](docs/assets/readme-hero.jpg)
+
+## 소개
+
+데이터 스트림은 로봇, 드론, 360도 카메라, 카메라 라즈베리파이의 영상과 상태를 받아 저장하고, 그 영상에 비전 모델을 돌리는
+Physical-Project-mk2 의 데이터 파트다. 받은 데이터는 Redis 스트림으로 흘려 가시화 콘솔과 다른 파트가 그대로 읽는다.
+
+비전 작업은 한 기기에 몰지 않는다. 자원 오케스트레이터가 GPU 노트북과 라즈베리파이들의 남은 자원, 카메라가 달린 위치,
+발열을 보고 작업을 나눠 놓는다. 카메라가 달린 파이가 가벼운 탐지를 먼저 하고, 무거운 판정만 GPU 로 보낸다. 파이 쪽 작업은
+k3s 로 띄운다.
+
+데이터 스트림은 프레임워크다. 탐지, 깊이, 추적, 경로 권고, 3D 지도의 모델과 알고리즘은 모두 외부 오픈소스를 가져다 쓴
+것이고 데이터 스트림이 만든 것이 아니다([사용한 외부 소스](#사용한-외부-소스)). 데이터 스트림이 만든 것은 받기, 저장, 배치,
+실행, 확장의 틀이다. 외부 모델과 기능의 성능은 보장하지 않는다. 설치 파일은 모델을 추천하지 않는다. 기능마다 쓸 수 있는
+모델을 라이선스, 원래 배포처와 함께 보여 주고, 사용자가 동의한 모델만 원래 배포처에서 받는다.
+
+```
+파이, 드론, 360 카메라 ──► server_stream_multi_source.py ──► Redis 스트림(:6380) ──► 비전(GPU 노트북)
+  (MJPEG, 업로드, MQTT)       소스마다 HTTP 포트(10001~)       camera_stream:<소스>       결과, 오버레이
+                                └─► stream_data/ 저장             state_stream:<소스>          ▲
+                                                                                           │
+                  런처(Windows, 웹) ──► 자원 오케스트레이터(ds_resources) ──► k3s ──► 파이 기기 단계
+```
+
+## 주요 기능
+
+- **영상과 상태 받기.** 로봇, 드론, 360 카메라, 카메라 파이의 영상(MJPEG, 업로드, H.264)과 상태(MQTT, HTTP)를 소스마다
+  받아 디스크에 저장하고 Redis 스트림으로 흘린다. 360 파노라마는 원근 사진으로 잘라 따로 흘린다.
+- **여러 기기에 나눠 돌리기.** 기능을 기기 단계와 서버 단계로 나누고, 남은 자원, 카메라 위치, 발열로 배치한다. 같은 일을
+  하는 기능은 한 번만 돌리고 결과를 나눠 쓴다. 기기가 꺼지면 그 일을 다른 기기로 옮긴다. 파이 쪽은 k3s 로 띄운다.
+- **외부 모델로 하는 비전.** 물체 탐지, 처음 보는 물체 탐지(이름으로 찾기), 지정 대상 판정(근거 여러 개, 거리), 하천
+  부유물 탐지, 거리 추정, 추적과 재식별. 각 기능은 모델 목록(`vision/model_registry.yaml`)의 외부 모델을 골라 쓴다.
+- **기능과 모델을 고르는 설치.** Windows, WSL, 리눅스 설치 파일이 기본 기능만 먼저 깔고, 쓸 기능과 모델을 묻는다.
+  GPU 같은 추가 환경이 필요하면 안내한다. 모델은 라이선스 동의 뒤 원래 배포처에서 받는다.
+- **외부 기능 팩.** 외부 오픈소스를 manifest 하나로 더한다. 검사, 설치, 시험, 등록을 런처에서 한다. 검사는 라이선스
+  종류를 보여 주고, 어떤 라이선스를 받아들일지는 사용자가 정한다.
+- **경로 권고.** 외부 기능 팩(TwinLiteNet+, CityWalker)이 로봇 카메라 영상에서 갈 수 있는 바닥을 찾으면, 그 영역을 칠하고
+  따라가는 명령을 로봇의 공통 프로토콜로 적어 보여 준다. 명령은 보내지 않는다.
+- **디지털 트윈 지도.** 고정 카메라 하나로 방의 3D 지도를 만들고 새 창에서 실시간으로 보여 준다. RealSense 는 카메라
+  깊이를, 360 카메라는 깊이 모델(Depth Anything 3)을 쓴다. 실험 기능으로, 특징점 매칭(ALIKED, LightGlue)으로 로봇 카메라
+  영상을 지도에 맞춰 로봇의 위치와 이동 경로를 지도 위에 표시한다.
+- **런처.** Windows 런처와 웹 런처. 소스, 기능, 오버레이, 배치, 빌더(전체 연결 그림), 실행 상태, 작업, 확장 화면.
+
+## 저장소 구성
+
+| 경로 | 내용 |
+|------|------|
+| [`server_stream_multi_source.py`](server_stream_multi_source.py) | 데이터 서버: 소스별 영상과 상태 받기, Redis 스트림, 저장, `/frame` `/stream` `/state` `/health`, 스캔 탐지 창구 `/scan/*` |
+| [`vision/`](vision/) | 비전 추론 `vision_infer.py`, 모델 실행기 `runners/`, 모델 목록 `model_registry.yaml`, 탐지 대상과 근거 `assets/` |
+| [`ds_resources/`](ds_resources/) | 자원 오케스트레이터: 배치, 감독자, 작업 그래프, GPU 실행기, 외부 기능 팩, 경로 권고(`nav.py`), 디지털 트윈(`twin/`), 웹 런처(`weblauncher/`), CLI |
+| [`orchestrator/`](orchestrator/) | k3s 연동: 클러스터 구성 스크립트, PriorityClass, 파드 실행기 |
+| [`extensions/`](extensions/) | 외부 기능 팩 예시와 틀(`_template/`). 코드와 가중치는 설치 때 원래 배포처에서 받는다 |
+| [`install/`](install/) | 설치 파일 `install.cmd`(Windows), `install.sh`(리눅스, WSL) |
+| [`tools/`](tools/) | Windows 런처(`launcher/`), 기능과 모델 고르기(`setup_select.py`), 가중치 받기(`fetch_models.py`), 녹화본으로 시험(`replay_source.py`), 소스 추가와 점검 |
+| [`e2p/`](e2p/) | 360도 파노라마를 원근 사진으로 자르기 |
+| [`360camera_work/`](360camera_work/), [`picam_work/`](picam_work/), [`realsense_work/`](realsense_work/) | 카메라 송출기(360 카메라 업로드, 모듈 카메라와 RealSense MJPEG)와 systemd 유닛 |
+| [`docker/`](docker/), `compose.yaml`, `compose.k3s.yaml` | 컨테이너 이미지와 compose 구성 |
+| [`config/`](config/) | 기기마다 다른 설정. 예시(`*.example.*`)만 저장소에 있다 |
+| [`requirements/`](requirements/) | 층별 의존성: `core`, `vision-cpu`, `vision-gpu`, `twin-viewer`, `dev` |
+| [`docs/`](docs/) | 로봇 추가, 외부 기능 팩 만들기, 디지털 트윈 지도 문서와 이 README 의 그림 |
+
+## 설치
+
+Windows 에서는 저장소를 받은 뒤 `install\install.cmd` 를 더블클릭한다. WSL 안에 저장소와 환경을 만들고 바탕화면에
+"데이터 스트림 실행" 바로가기를 만든다.
+
+리눅스와 WSL 창에서는:
+
+```
+git clone -b Data_stream https://github.com/khw18033/hbnu-capstone-physical.git data_stream
+cd data_stream
+bash install/install.sh --check     # 무엇을 할지만 본다
+bash install/install.sh
+```
+
+설치 파일은 이 기기(GPU, Docker, Python, Redis)를 읽고, 기본 기능(데이터 서버, 저장, 런처)만 먼저 깐 뒤 쓸 기능과 모델을
+묻는다. 고른 기능에 필요한 패키지와 동의한 모델만 더 받는다. 고른 내용은 `config/features.json` 에 남는다.
+sudo 가 필요한 단계는 명령 한 줄을 보여 주고 멈춘다. 그 명령을 돌린 뒤 다시 실행하면 된 단계는 건너뛴다.
+
+묻지 않고 설치하려면 `--features object_detect,targeted_detect --accept-licenses` 처럼 준다.
+`python tools/setup_select.py --list` 는 고를 수 있는 기능, 모델, 라이선스만 보여 준다.
+
+라즈베리파이 주소는 `config/hosts.json` 에 적는다(처음 설치 때 예시에서 만든다). 파이에 기기 단계를 띄우려면
+k3s 클러스터가 필요하다([`orchestrator/cluster/`](orchestrator/cluster/)). 클러스터가 없으면 모든 작업이 이 기기에서 돈다.
+
+## 요구 사항
+
+- 리눅스(WSL2 Ubuntu 포함). 파일 잠금, `/proc`, `setsid`, 셸 스크립트에 기댄다. Windows 바로가기는 WSL 을 부르는 얇은 조각이다
+- Python 3.14 에서 시험했다. Redis 는 설치 파일이 6380 포트에 따로 띄운다
+- GPU 비전: NVIDIA GPU 와 CUDA(WSL2 의 CUDA 그대로). 6 GB GPU 에서 시험했다. GPU 가 없어도 데이터 서버, 저장, 런처,
+  CPU 비전 조각은 돈다
+- 기기들은 같은 Tailscale 망에 있어야 한다
+- 파이 기기 단계: Raspberry Pi 5 또는 3, k3s 에이전트, 이 기기의 사설 레지스트리(:5000)
+- 디지털 트윈 3D 창(선택): `requirements/twin-viewer.txt` 를 따로 venv 에 깐다
+
+층별 의존성은 `requirements/` 에 나눠 두었다. GPU 없이 데이터 서버만 쓰려면 `core.txt` 면 된다.
+
+## 빠른 시작
+
+Windows 에서는 바탕화면 "데이터 스트림 실행"을 연다. 맨 위 줄이 점검 결과다. 소스 탭에서 기기를, 기능 탭에서 할 일을
+고른 뒤 "실행"을 누른다.
+
+리눅스나 WSL 창에서는 같은 일을 웹 런처나 명령으로 한다:
+
+```
+./venv/bin/python -m ds_resources.weblauncher            # 웹 런처 http://127.0.0.1:10080/
+./venv/bin/python server_stream_multi_source.py --on pi12 realsense   # 데이터 서버만
+./venv/bin/python -m ds_resources.cli plan --sources pi12 realsense --models yoloe   # 배치만 미리 보기
+```
+
+실행 중이면 브라우저에서 `http://127.0.0.1:<포트>/` 로 소스마다 원본 영상, 결과, 상태를 본다([포트](#포트)).
+받은 영상과 결과는 `stream_data/<소스>/<실행 시각>/` 에 쌓인다.
+
+기기가 없으면 녹화본으로 끝까지 시험할 수 있다:
+
+```
+./venv/bin/python tools/replay_source.py --source pi12 --run latest --fps 5 --loop --as replay-pi12
+```
+
+시험:
+
+```
+./venv/bin/python -m pytest -m "not vision"   # core 만 (GPU, 가중치 없이)
+./venv/bin/python -m pytest                   # 전부. 가중치가 필요한 시험은 받은 뒤에 돈다
+```
+
+## 런처 사용법
+
+런처는 탭을 왼쪽부터 차례로 고르고 "실행"을 누르는 구조다. 그림의 번호는 아래 설명의 번호다.
+Windows 런처는 [`tools/launcher/launcher.ps1`](tools/launcher/launcher.ps1)과 화면 부품
+[`tools/launcher/parts/`](tools/launcher/parts/), 웹 런처는 [`ds_resources/weblauncher/`](ds_resources/weblauncher/)에 있다.
+두 런처 모두 원하는 상태만 쓰고, 실제로 띄우고 끄는 일은 오케스트레이터([`ds_resources/cli.py`](ds_resources/cli.py) `run`)가 한다.
+
+#### 1. 소스: 어떤 기기의 영상을 받을지
+
+<a href="docs/assets/readme-launcher-sources.jpg"><img src="docs/assets/readme-launcher-sources.jpg" width="80%"></a>
+
+1. 점검 줄(설치와 모델 상태, "고치기"로 바로 해결)
+2. 탭
+3. 소스 체크. 닿는 기기만 고를 수 있다
+4. 360 카메라 잘라 보기 각도
+5. 로봇 카메라 번호
+6. 영상이 들어오는 기기
+7. 연결 재확인, 소스 추가
+8. 안 닿는 까닭
+9. 360 카메라 송출 켜기
+10. 언어, 이전, 다음
+
+닿는지는 `config/hosts.json` 의 주소로 본다. 새 기기는 "소스 추가"로 넣으면 `config/sources.json` 에 남는다(코드 수정 없음).
+
+#### 2. 기능: 무엇을 할지
+
+<a href="docs/assets/readme-launcher-functions.jpg"><img src="docs/assets/readme-launcher-functions.jpg" width="80%"></a>
+
+1. 비전 켜기, 간단 보기, 범례(● 돌릴 수 있음, ◐ 정의만, ○ 못 씀)
+2. 탐지 시험(저장된 장에 지금 설정을 돌려 봄), 모델 추가
+3. 기능 표. 기능을 체크하고 모델을 고르고 돌릴 소스 칸에 체크한다
+4. 재식별, 추적 같은 추가 기능, 선택 지우기, 예상 GPU
+5. 고른 기능의 상태
+6. 구획(개요, 대상, 근거, 모델 슬롯, 배치)
+7. 돌릴 수 있는지와 고치는 길
+8. 켠 소스, 모델, 예상 GPU, 단계
+9. 구획 바로 가기
+
+기능과 단계(기기 단계, 서버 단계)는 [`vision/model_registry.yaml`](vision/model_registry.yaml) 의 `functions:` 에 정의되어 있고,
+런처는 이 표를 읽어 그린다.
+
+#### 3. 오버레이: 영상 위에 무엇을 그릴지
+
+<a href="docs/assets/readme-launcher-overlay.jpg"><img src="docs/assets/readme-launcher-overlay.jpg" width="80%"></a>
+
+1. 처음 보는 물체 탐지(yoloe) 등 기능마다 그릴 항목(클래스명, 신뢰도, 트랙 번호, 거리, 탐지 영역 등)
+2. 지정 클래스 탐지의 항목과 대상 카드를 언제 보일지
+3. 미리보기
+4. 저장된 결과를 다시 그린 것이라 모델을 부르지 않는다
+5. 오버레이 미리보기, 실제로 돌려 보기
+6. 검출 수와 걸린 시간.
+
+오버레이는 실행 중에도 바로 반영된다.
+
+#### 4. 배치: 어느 기기에서 돌릴지
+
+<a href="docs/assets/readme-launcher-placement.jpg"><img src="docs/assets/readme-launcher-placement.jpg" width="80%"></a>
+
+1. 자원 배분
+2. 자동, 수동
+3. 배치 미리보기(실행하지 않고 계산만)
+4. 노드 다시 읽기
+5. 방식과 요약(GPU 단위, CPU 작업, 거절, 낮춤, 대기)
+6. 기기별로 놓일 작업, 요청 자원, 까닭
+7. 닫기.
+
+수동이면 작업마다 기기를 고르고, 기기마다 "자원 한도"를 정한다.
+
+같은 계산을 명령으로도 볼 수 있다:
+
+```
+./venv/bin/python -m ds_resources.cli plan --sources pi12 pi13 realsense --models yoloe --functions object_detect
+```
+
+배치 규칙은 [`ds_resources/placement.py`](ds_resources/placement.py), 기기 목록과 역할은
+[`orchestrator/cluster/nodes.json`](orchestrator/cluster/nodes.json) 이다.
+
+#### 5. 실행 상태
+
+<a href="docs/assets/readme-launcher-status.jpg"><img src="docs/assets/readme-launcher-status.jpg" width="80%"></a>
+
+1. 오케스트레이터 요약
+2. 경로 권고 화면(브라우저로 `/nav/view`)
+3. 새로 보기
+4. 재시작, 정지
+5. 소스별 상태, 입력 fps, 처리 fps, 모델, 실행 위치, 마지막 이유
+6. GPU 와 프로세스 번호.
+
+대상, 근거, 오버레이는 실행 중 바로 반영되고, 소스, 기능, 배치를 바꾸면 "적용 대기"가 뜬다.
+
+#### 6. 빌더: 전체 연결을 한눈에
+
+<a href="docs/assets/readme-launcher-builder.jpg"><img src="docs/assets/readme-launcher-builder.jpg" width="80%"></a>
+
+1. 요약(소스, 기능, 준비된 노드, 놓인 단계, 못 놓인 단계)
+2. 다시 계산
+3. 범례(놓인 단계 실선, 못 놓인 단계 빨간 점선, 함께 쓰는 작업)
+4. 소스
+5. 기능 카드와 단계별 노드
+6. ! 표시는 원래 자리(그 소스의 기기)에 못 놓여 다른 노드가 대신 맡은 단계
+7. 노드
+8. 누른 것의 상세
+
+#### 7. 확장과 작업
+
+<a href="docs/assets/readme-launcher-extensions.jpg"><img src="docs/assets/readme-launcher-extensions.jpg" width="80%"></a>
+
+1. 소스 추가
+2. 모델 추가
+3. 지정 탐지 대상 추가
+4. 외부 기능 팩 추가
+5. 단계(입력, 검사, 설치, 시험, 등록)
+6. 검사, 설치, 시험, 등록
+7. 외부 기능에는 늘 "성능 보장 안 함" 표시가 붙는다.
+
+외부 기능 팩은 검사에서 라이선스 종류를 보여 주고, 허용형이 아니면 설치할 때 동의를 받는다. 모델 받기, 팩 설치처럼 오래 걸리는 일은 작업 탭에 쌓이고, 런처를 닫아도 계속된다.
+
+## 사용한 외부 소스
+
+데이터 스트림의 기능은 아래 외부 오픈소스를 사용한다. 모델과 코드는 저장소에 넣지 않고 설치 때 원래 배포처에서 받는다.
+라이선스는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+| 기능 | 사용한 외부 소스 | 저장소 |
+|------|------------------|--------|
+| 물체 탐지, 처음 보는 물체 탐지, 분할, 추적(BoT-SORT, ByteTrack) | YOLO26, YOLOE, YOLO-World (Ultralytics) | <https://github.com/ultralytics/ultralytics> |
+| 물체 탐지(선택) | RF-DETR (Roboflow) | <https://github.com/roboflow/rf-detr> |
+| 지정 대상 판정 | CLIP (OpenAI), Grounding DINO (IDEA-Research) | <https://github.com/openai/CLIP>, <https://github.com/IDEA-Research/GroundingDINO> |
+| 거리 추정, 360 카메라 지도 | Depth Anything 3 (ByteDance Seed), UniDepth | <https://github.com/ByteDance-Seed/Depth-Anything-3>, <https://github.com/lpiccinelli-eth/UniDepth> |
+| 하천 부유물 탐지(항공 깊이) | AerialMetric (MoGe-2) | <https://github.com/kuieless/AerialMetric> |
+| 재식별 | LightGlue, SuperPoint (ETH CVG) | <https://github.com/cvg/LightGlue> |
+| 근거 설명(선택) | Qwen3-VL | <https://github.com/QwenLM/Qwen3-VL> |
+| 경로 권고 | TwinLiteNet+, CityWalker (외부 기능 팩) | <https://github.com/chequanghuy/TwinLiteNetPlus>, <https://github.com/ai4ce/CityWalker> |
+| 로봇 위치 특정(실험) | ALIKED, LightGlue | <https://github.com/Shiaoming/ALIKED>, <https://github.com/cvg/LightGlue> |
+| RealSense 깊이 | Intel RealSense SDK | <https://github.com/IntelRealSense/librealsense> |
+| 3D 창 | Rerun | <https://github.com/rerun-io/rerun> |
+| 파이 작업 배치 | k3s | <https://github.com/k3s-io/k3s> |
+
+## 기능 확장
+
+코드를 고치지 않고 설정 파일이나 런처로 더하는 것이 기본이다. 고쳐야 할 곳은 아래와 같다.
+
+#### 기기(소스) 더하기
+
+런처 확장 탭의 소스 추가나 [`tools/source_add.py`](tools/source_add.py)가 `config/sources.json` 에 적는다. 데이터 서버는 기본 소스표에
+이 파일을 더해 포트를 연다([`server_stream_multi_source.py`](server_stream_multi_source.py)):
+
+```python
+SOURCES = {"cam360": 10001, "drone": 10002, "robot1": 10003, "ep-001": 10004,
+           "realsense": 10005, "cam360_slice": 10006, "a2": 10007,
+           "pi11": 10008, "pi12": 10009, "pi13": 10011,
+           "drone2": 10012}
+USER_SOURCES = settings.load_user_sources()      # config/sources.json
+for _n, _v in USER_SOURCES.items():
+    SOURCES.setdefault(_n, int(_v["port"]))
+```
+
+#### 이동 로봇 더하기
+
+로봇마다 코드를 쓰지 않는다. 범용 MQTT 어댑터([`ds_resources/robots/mqtt_command.py`](ds_resources/robots/mqtt_command.py))에
+로봇별 설정을 준다. 예시는 [`config/robots.example.json`](config/robots.example.json), 설명은
+[`docs/로봇_추가_가이드.md`](docs/로봇_추가_가이드.md):
+
+```json
+"ep-001": {
+  "source": "ep-001", "capabilities": ["camera", "locomotion"], "adapter": "mqtt_command",
+  "adapter_args": {"protocol": "physical_mk2", "broker": "@ep-001:1883", "robot_id": "ep-001",
+    "commands": {"move": {"name": "move_forward", "fields": {"distance_m": "dx", "vx": "speed"}},
+                 "turn": {"name": "turn", "fields": {"deg": "-dyaw"}, "min_deg": 5}}},
+  "limits": {"max_step_m": 0.5, "max_turn_deg": 30, "max_speed_mps": 0.15},
+  "armed": false
+}
+```
+
+`capabilities` 의 `locomotion` 이 있는 로봇만 경로 권고 명령의 대상이 된다. 명령 메시지 틀(protobuf 필드 번호 등)은 같은 파일의
+`_protocols` 에 있다.
+
+#### 모델 더하기
+
+[`vision/model_registry.yaml`](vision/model_registry.yaml) 의 `models:` 에 항목 하나를 쓰고, 실행기가 없으면
+[`vision/runners/`](vision/runners/)에 하나 더한다(계약: [`vision/runners/README.md`](vision/runners/README.md)).
+받을 곳(`source`)을 적으면 설치 파일과 [`tools/fetch_models.py`](tools/fetch_models.py)가 원래 배포처에서 받는다:
+
+```yaml
+  da3_small_cpu:
+    shown: Depth Anything 3 Small (CPU · 상대)
+    runner: depth_anything_cpu:DepthAnything3SmallCpuRunner   # vision/runners/depth_anything_cpu.py
+    kind: depth
+    provides: [depth_relative]
+    runs_on: [cpu_arm64, cpu_x86]
+    license: Apache-2.0
+    mem_mb: 284
+```
+
+#### 외부 기능 팩
+
+[`extensions/_template/`](extensions/_template/)을 `extensions/<id>/` 로 복사해 `manifest.yaml` 과 `adapter.py` 를 채운다.
+팩은 자기 venv 에서 따로 돌고 정해진 입출력(Redis 스트림)으로만 이야기한다([`docs/외부_기능_팩_만들기.md`](docs/외부_기능_팩_만들기.md)):
+
+```python
+class Adapter:                                   # extensions/_template/adapter.py
+    def __init__(self, cfg, pack_dir):
+        self.reach = float(cfg.get("reach", 0.45))
+
+    def step(self, frame_bgr, ctx):              # 한 장 → 권고 결과
+        h, w = frame_bgr.shape[:2]
+        ...
+        return {"waypoints": None, "image_path": path, "confidence": 0.0}
+
+    def close(self):
+        pass
+```
+
+```
+./venv/bin/python -m ds_resources.extensions check extensions/my_pack     # 라이선스 종류와 칸 검사
+./venv/bin/python -m ds_resources.extensions install my_pack [--accept-license]
+./venv/bin/python -m ds_resources.extensions test my_pack
+./venv/bin/python -m ds_resources.extensions register my_pack             # 기능 탭에 보인다
+```
+
+#### 런처 화면 고치기
+
+화면은 부품 파일([`tools/launcher/parts/`](tools/launcher/parts/), 번호순으로 읽힘)로 나뉘고, 본문은 `Part-Hook "이름"` 자리에서
+부품을 부른다. 색은 [`05_theme.ps1`](tools/launcher/parts/05_theme.ps1)의 `$Theme` 토큰만 쓴다. 화면을 바꾼 뒤에는 자체 시험으로
+확인한다:
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -STA -Command "$env:DS_LAUNCHER_SELFTEST=1; & tools\launcher\launcher.ps1"
+```
+
+#### 디지털 트윈 지도
+
+고정 카메라마다 Provider 하나([`ds_resources/twin/providers/`](ds_resources/twin/providers/))가 같은 지도 계약(`twin_stream`)을
+쓴다([`docs/디지털_트윈_지도.md`](docs/디지털_트윈_지도.md)).
+
+## 문제 해결
+
+| 보이는 것 | 볼 곳 | 할 일 |
+|-----------|-------|-------|
+| 점검 줄이 주황이나 빨강 | `./venv/bin/python -m ds_resources.cli preflight --json` | 나온 `issues[].id` 로 `cli fix <id>` 를 돌리거나 런처의 "고치기" |
+| 소스가 흐림, "안 닿음" | 소스 탭의 "안 닿는 이유", `config/hosts.json` | 기기 전원, Tailscale, 주소. 기기의 `http://<주소>:8090/stream/1` 이 열리는지 |
+| 상태가 "입력 대기" | `http://127.0.0.1:<포트>/health` 의 `frames` | 0 이면 기기 송출 프로그램(`picam_work/`, `realsense_work/`)을 확인 |
+| 비전 결과가 안 나옴 | `redis-cli -p 6380 xlen camera_stream:<소스>`, `xlen vision_stream:<소스>:<모델>` | 영상은 있는데 결과가 없으면 `state/logs/` 의 단위 로그 |
+| 배치 "GPU 메모리 부족" | `cli plan ... --json` 의 `refused[].reason` | 대상, 근거를 줄이거나 거리 측정을 끈다. GPU 실측은 `state/resource_memory.json` |
+| 빌더에 빨간 점선이나 ! | 빌더 상세, `cli status --json` 의 단위별 `state` | 수동 배치로 다른 기기, 또는 그 기기의 자원 한도 조정 |
+| 파이 작업이 안 뜸 | `kubectl get pods -A`, [`orchestrator/cluster/smoke_test.sh`](orchestrator/cluster/smoke_test.sh) | 노드가 Ready 인지, 사설 레지스트리(:5000)에 이미지가 있는지 |
+| 외부 기능 팩이 안 돔 | `state/logs/cpu-<기능>.device@<소스>-*.log`, Redis `ext_telemetry:<팩>:<소스>` | `extensions test <팩>` 으로 한 장만 돌려 본다 |
+| "라이선스 동의가 필요합니다" | `extensions check <팩> --json` 의 `licenses` | 조건을 확인한 뒤 `install --accept-license` 또는 런처 동의 창 |
+| 3D 창이 안 뜸 | `.venvs/twin/` 이 있는지 | `requirements/twin-viewer.txt` 를 따로 깐다. 창 없이 `--viewer` 를 빼고 지도만 |
+| 런처가 멈춘 것 같음 | `/tmp/ds_launcher/*.pid`, 각 창(데이터 서버, 오케스트레이터)의 마지막 줄 | 런처를 다시 열면 실행 중인 것을 이어받는다 |
+
+오케스트레이터 상태와 단위별 기록은 `state/orchestrator_state.json`, 사건은 Redis 스트림 `orch_stream` 에 남는다.
+시험은 `./venv/bin/python -m pytest` (가중치가 필요한 시험은 받은 뒤에 돈다).
+
+## 포트
+
+| 포트 | 서비스 | 쓰는 쪽 |
+|------|--------|---------|
+| 10001 ~ 10012 | 데이터 서버, 소스마다 하나(cam360 10001, drone 10002, robot1 10003, ep-001 10004, realsense 10005, cam360_slice 10006, a2 10007, pi12 10009, pi13 10011, drone2 10012) | 기기 송출, 브라우저, 가시화 |
+| 6380 | Redis 스트림(`camera_stream:*`, `state_stream:*`, 결과, 오케스트레이터 사건) | 비전, 파이 기기 단계, 가시화 |
+| 10080 | 웹 런처 | 운영자 |
+| 5000 | 사설 컨테이너 레지스트리 | k3s 파이 노드 |
+| 9090 | 디지털 트윈 웹 뷰어(`--web` 일 때만) | 운영자 |
+
+## 보안
+
+데이터 스트림은 모든 기기가 믿을 수 있는 사설망(Tailscale) 안에 있다고 가정한다. Redis(6380)는 비밀번호가 없어서
+루프백과 Tailscale 쪽에만 연다. 데이터 서버 포트도 인증이 없다. 이 포트들을 인터넷에 열지 않는다.
+웹 런처와 경로 권고 화면은 Host 헤더를 검사한다(루프백, 이 기기 이름, `DS_WEB_ALLOWED_HOSTS`).
+경로 권고는 로봇에 명령을 보내지 않는다.
+
+## 갤러리
+
+#### 디지털 트윈 지도
+
+*RealSense 한 대로 만든 방 지도(왼쪽: 한 장, 오른쪽: 여러 장을 합친 지도)와 실시간 3D 창(Rerun).*
+
+<a href="docs/assets/readme-twin.jpg"><img src="docs/assets/readme-twin.jpg" width="98%"></a>
+
+<a href="docs/assets/readme-twin-viewer.jpg"><img src="docs/assets/readme-twin-viewer.jpg" width="66%"></a>
+
+*360 카메라 한 대로 만든 지도(깊이: Depth Anything 3).*
+
+<a href="docs/assets/readme-twin-360.jpg"><img src="docs/assets/readme-twin-360.jpg" width="49%"></a>
+
+*실험: 360 카메라 지도 위 RoboMaster EP 의 위치와 이동 경로(점)와 시선(화살표). EP 카메라 영상을 지도에 특징점 매칭(ALIKED,
+LightGlue)으로 맞췄다. 오른쪽은 EP 영상에서 찾은 문(노란 상자)과 추정한 자세로 예측한 문 방향(초록 선). 방향은 맞지만
+위치는 앞뒤로 불확실하다.*
+
+<a href="docs/assets/readme-twin-robot.jpg"><img src="docs/assets/readme-twin-robot.jpg" width="98%"></a>
+
+#### 경로 권고
+
+*RoboMaster EP 카메라 영상 위 주행 가능 영역(TwinLiteNet+ 외부 기능 팩)과 공통 프로토콜로 옮긴 명령. 명령은 보내지 않는다.*
+
+<a href="docs/assets/readme-path.jpg"><img src="docs/assets/readme-path.jpg" width="66%"></a>
+
+#### 외부 모델로 한 탐지
+
+*왼쪽: Ultralytics YOLOE 로 한 처음 보는 물체 탐지(RealSense 영상). 오른쪽: 지정 대상(소화기)을 8방향에서 찾은 스캔.
+탐지 모델은 외부 모델이다.*
+
+<a href="docs/assets/readme-detect.jpg"><img src="docs/assets/readme-detect.jpg" width="49%"></a> <a href="docs/assets/readme-scan.jpg"><img src="docs/assets/readme-scan.jpg" width="49%"></a>
+
+## 라이선스
+
+Copyright (c) 2026 Sysailab, Hanbat National University, and Physical-Project-mk2 contributors
+
+메인테이너: @khw18033 (데이터 스트림)
+
+라이선스: MIT. 전문은 [LICENSE](LICENSE). 모델 가중치와 외부 코드는 저장소에 넣지 않고 설치 때 원래 배포처에서 받으며,
+각자의 라이선스를 따른다. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

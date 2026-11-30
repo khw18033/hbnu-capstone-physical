@@ -1,4 +1,4 @@
-"""settings — DS_HOME · config/ · DS_* 우선순위와 경로 풀이 (Docker 계획 D1)."""
+"""settings — DS_HOME · config/ · DS_* 우선순위와 경로 풀이."""
 import json
 import sys
 

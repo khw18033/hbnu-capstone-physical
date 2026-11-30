@@ -1,4 +1,5 @@
 """이 기기에서 무엇이 되는지 — 읽기만 하는 점검 (preflight)"""
+import pytest
 from ds_resources import functions as F
 from ds_resources import preflight as pf
 
@@ -26,6 +27,7 @@ def test_gpu_missing_blocks_only_the_stages_that_need_it():
     assert gpu_fns and all("GPU" in r["why"] for r in gpu_fns)
 
 
+@pytest.mark.weights
 def test_no_k3s_keeps_server_side_but_blocks_device_only():
     """k3s 가 없으면 기기 전용 기능은 막히고, 캐스케이드는 서버 쪽만 돈다고 알린다"""
     funcs = _funcs()

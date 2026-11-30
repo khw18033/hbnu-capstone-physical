@@ -87,13 +87,13 @@ def test_registry_host_rules():
 
 def test_device_stage_pod_spec(monkeypatch):
     """기기 단계 파드 — 노드 고정 · 한도 · 채운 명령 · 슬롯 · HOST_IP(카메라 :8090 에 닿는 주소)"""
-    monkeypatch.setenv("DS_REGISTRY", "100.125.104.23:5000")
-    d = kx.deployment(stage_unit(), STAGE_TASK, "redis://100.125.104.23:6380/0")
+    monkeypatch.setenv("DS_REGISTRY", "100.64.0.1:5000")
+    d = kx.deployment(stage_unit(), STAGE_TASK, "redis://100.64.0.1:6380/0")
     pod = d["spec"]["template"]["spec"]
     c = pod["containers"][0]
     assert d["metadata"]["name"] == "cpu-object-detect-device-pi13-ab12cd"
     assert pod["nodeSelector"] == {"kubernetes.io/hostname": "pi13"}
-    assert c["image"] == "100.125.104.23:5000/ds-device-runner:abc1234"
+    assert c["image"] == "100.64.0.1:5000/ds-device-runner:abc1234"
     assert c["command"][c["command"].index("--model") + 1] == "yolo26n_ncnn"
     assert c["resources"] == {"requests": {"cpu": "1600m", "memory": "512Mi"},
                               "limits": {"cpu": "3200m", "memory": "1024Mi"}}

@@ -1,6 +1,6 @@
 """원하는 상태 (ds_desired/1) — 웹 런처가 쓰고 감독자가 맞춘다 (core, 2026-11-25).
 
-Docker 계획 §5. 런처는 프로세스를 직접 띄우지 않고 이 문서만 쓴다. 감독자(ds_resources.supervisor)가 실제를 맞춘다.
+런처는 프로세스를 직접 띄우지 않고 이 문서만 쓴다. 감독자(ds_resources.supervisor)가 실제를 맞춘다.
 지금의 WinForms 런처가 하던 일을 그대로 담는다 — 데이터 서버(소스 · 로봇 카메라) · 360 슬라이스 · 비전(직접 · 자원 배분).
 
 저장: Redis 키 `ds_desired`(JSON 글자) + `state/desired.json`(원자적). 읽을 때는 둘 중 version 이 큰 쪽.

@@ -180,6 +180,7 @@ def test_plan_without_overlap_is_unchanged_except_added_work_fields(tmp_path, mo
     assert all(not n["shared"] for n in new["work"]) and new["work_warnings"] == []
 
 
+@pytest.mark.weights
 def test_estimate_unchanged_without_overlap_and_counts_shared_once():
     from ds_resources import gpu_executor as ge
     cfg = {}

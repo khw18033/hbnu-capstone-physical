@@ -37,10 +37,10 @@ $script:PfTip     = $null
 function Pf-Colors($level) {
     # → @(배경, 글자)
     switch ([string]$level) {
-        "error" { return @([System.Drawing.Color]::MistyRose, [System.Drawing.Color]::DarkRed) }
-        "warn"  { return @([System.Drawing.Color]::LightYellow, [System.Drawing.Color]::SaddleBrown) }
-        "info"  { return @([System.Drawing.Color]::AliceBlue, [System.Drawing.Color]::SteelBlue) }
-        default { return @([System.Drawing.Color]::Honeydew, [System.Drawing.Color]::DarkGreen) }
+        "error" { return @($script:Theme.errBg, $script:Theme.errFg) }
+        "warn"  { return @($script:Theme.warnBg, $script:Theme.warnFg) }
+        "info"  { return @($script:Theme.infoBg, $script:Theme.infoFg) }
+        default { return @($script:Theme.okBg, $script:Theme.okFg) }
     }
 }
 function Pf-Restore-Status {
@@ -73,7 +73,7 @@ function Pf-Button($row, $text, $x, $w, $tag, [scriptblock]$onClick) {
     $b.Size = New-Object System.Drawing.Size($w, ($script:PfRowH - 2))
     $b.FlatStyle = "Flat"
     $b.FlatAppearance.BorderSize = 1
-    $b.BackColor = [System.Drawing.Color]::White
+    $b.BackColor = $script:Theme.paper
     $b.Tag = $tag
     $b.Add_Click($onClick)
     $row.Controls.Add($b)

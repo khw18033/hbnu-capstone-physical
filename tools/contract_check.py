@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""contract_check.py — 가시화가 쓰는 data_stream 계약의 「모양」을 찍고 비교한다 (Docker 계획 D4 · D9, §11).
+"""contract_check.py — 가시화가 쓰는 data_stream 계약의 「모양」을 찍고 비교한다.
 
 가시화(다른 저장소, 고치지 않는다)는 data_stream 에 두 길로만 붙는다.
   HTTP   소스 포트 10001~10012 — /frame(?since · &format=json · 머리 X-State · X-Frame-N · X-Frame-Meta) · /stream ·

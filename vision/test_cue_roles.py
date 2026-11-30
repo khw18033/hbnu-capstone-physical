@@ -121,6 +121,7 @@ def test_defaults_unchanged_golden(prof, need, mb):
                                 "ovd": "auto", "depth": "depth"}
 
 
+@pytest.mark.weights
 def test_picking_defaults_explicitly_is_the_same_as_not_picking():
     a = _resolve(_prof())["targeted"]
     b = _resolve(_prof({"detector": "yoloe_text", "free_arm": "yoloe_free", "embed": "clip"}))["targeted"]
@@ -159,6 +160,7 @@ def test_profile_rejects_unknown_and_wrong_capability():
         _resolve({"models": {"targeted": {"targets": ["door"], "cue_setup": {"models": {"detector": "yoloe26_text_s"}}}}})
 
 
+@pytest.mark.weights
 def test_optional_role_null_means_default():
     r = _resolve(_prof({"free_arm": None, "embed": None}))["targeted"]
     assert r["role_models"]["free_arm"] == "yoloe_free" and r["role_models"]["embed"] == "clip"
@@ -215,6 +217,7 @@ def test_catalog_shape_for_launcher():
     assert rows["colour"]["model_role"] == "none"
 
 
+@pytest.mark.weights
 def test_launcher_profile_shape_resolves():
     """런처가 쓰는 꼴 — functions.targeted_detect.server.<역할> + (ovd · depth 는) 같은 값의 cue_setup.models"""
     p = {"functions": {"targeted_detect": {"server": {"embed": "clip_fp32", "detector": "yoloe26_text_s",
@@ -231,6 +234,7 @@ def test_launcher_profile_shape_resolves():
         _resolve(p)
 
 
+@pytest.mark.weights
 def test_gpu_executor_estimate_follows_depth_choice():
     from ds_resources import gpu_executor as ge
     mb_d, need_d = ge.estimate_mb(["targeted"], _prof(targets=("door",)), {})

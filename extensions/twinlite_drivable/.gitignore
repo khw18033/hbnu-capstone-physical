@@ -1,0 +1,4 @@
+# 팩 전용 환경 · 받은 코드 · 가중치는 올리지 않는다 (manifest 의 source · prepare 로 다시 만든다)
+.venv/
+vendor/
+weights/

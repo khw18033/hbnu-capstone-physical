@@ -347,3 +347,236 @@ def test_real_yoloe_on_a_saved_frame(tmp_path):
     assert one["infer_ms"] > 0 and Path(one["overlay"]).is_file()
     assert one["model_file"] == "yoloe-11l-seg-pf.pt"
     assert isinstance(one["n"], int) and one["n"] == len(one["detections"])
+
+
+# ---------------------------------------------------------------- 저장 결과 다시 그리기 (모델 호출 0회)
+SAVED = [{"cls": 0, "name": "person", "conf": 0.90, "xyxy": [10.0, 10.0, 60.0, 90.0], "track_id": 3, "depth_m": 2.5},
+         {"cls": 7, "name": "chair", "conf": 0.50, "xyxy": [70.0, 20.0, 120.0, 100.0]},
+         {"cls": 2, "name": "cup", "conf": 0.30, "xyxy": [20.0, 60.0, 40.0, 80.0]}]
+
+
+def _v2_line(vi, n, dets, run="20261130_000000", stream="pi12", roi=None):
+    """운영이 results.jsonl 에 쓰는 것과 같은 꼴 (vision_infer.v2_record) — 한 줄"""
+    rec = {"n": n, "source": stream, "frame": "frames/%09d.jpg" % n, "run": run, "image_wh": [240, 160],
+           "model": "yoloe", "infer_ms": 50.0, "detections": [dict(d) for d in dets],
+           "counts": {}}
+    if roi is not None:
+        rec["roi"] = roi
+    return json.dumps(vi.v2_record(rec, None), ensure_ascii=False)
+
+
+@pytest.fixture
+def saved_run(tmp_path):
+    """가짜 실행 폴더 — stream_data/pi12/<실행>/frames/*.jpg + vision/yoloe/results.jsonl (장 1·2·3, 2번이 검출 가장 많다)"""
+    cv2 = _cv2()
+    import numpy as np
+    vi, _cc = pa._vision()
+    run = tmp_path / "stream_data" / "pi12" / "20261130_000000"
+    (run / "frames").mkdir(parents=True)
+    for i in (1, 2, 3):
+        cv2.imwrite(str(run / "frames" / ("%09d.jpg" % i)), np.full((160, 240, 3), 30 * i, np.uint8))
+    jl = run / "vision" / "yoloe" / "results.jsonl"
+    jl.parent.mkdir(parents=True)
+    jl.write_text("\n".join([_v2_line(vi, 1, SAVED[:1]), _v2_line(vi, 2, SAVED), _v2_line(vi, 3, SAVED[:2])]) + "\n",
+                  encoding="utf-8")
+    return run
+
+
+def no_models(monkeypatch):
+    """모델을 부르면 시험이 깨진다 — 적재 · 추론 · torch 를 부르는 색 함수까지"""
+    vi, _cc = pa._vision()
+
+    def boom(*_a, **_k):
+        raise AssertionError("다시 그리기가 모델 쪽을 불렀다")
+    monkeypatch.setattr(pa, "load_runners", boom)
+    monkeypatch.setattr(vi, "infer_frame", boom)
+    monkeypatch.setattr(vi, "class_color", boom)          # 그리는 동안만 torch 없는 색표로 바뀌어야 한다
+    return vi
+
+
+def test_rerender_draws_without_calling_any_model(saved_run, tmp_path, monkeypatch):
+    vi = no_models(monkeypatch)
+    res = pa.rerender(str(saved_run), ["yoloe"], out=str(tmp_path / "out"))
+    assert res["ok"] is True and res["source"] == "cached" and res["cache"] == "miss"
+    assert res["frame"] == 2                                # 장을 안 고르면 검출이 가장 많은 장
+    assert res["n"] == 3 and res["drawn"] == 3 and res["model"] == "yoloe" and res["stream"] == "pi12"
+    assert Path(res["overlay"]).is_file() and res["ms"] >= 0
+    assert "모델 호출 없음" in res["summary"] and "20261130_000000 #2" in res["summary"]
+    with pytest.raises(AssertionError):                     # 끝나면 원래 함수로 되돌아 있다
+        vi.class_color(0)
+
+
+def test_rerender_is_the_same_picture_the_live_path_draws(saved_run, tmp_path):
+    """다시 그린 그림 = 운영이 그 결과로 그린 그림 (같은 함수 · 같은 색)"""
+    vi, _cc = pa._vision()
+    side = pa.build_side("a", ["yoloe"], str(pa.REPO / "vision" / "vision_config.yaml"), None, [], "cpu")
+    cfg = side["cfg"]
+    bgr = vi.cv2.imread(str(saved_run / "frames" / "000000002.jpg"))
+    rec = json.loads(_v2_line(vi, 2, SAVED))
+    got, counts = pa.draw_record(vi, cfg, rec, bgr, "yoloe", "pi12")
+    om, _p = vi.model_ocfg(cfg.get("overlay") or {}, cfg, "yoloe", "pi12")
+    with pa._light_colors(vi):
+        want = vi.detect_overlay(bgr, [dict(d) for d in SAVED], "yoloe  pi12/20261130_000000 #2", om, "yoloe",
+                                 rec={"counts": vi.count_dets("yoloe", SAVED, om)})
+    assert counts == vi.count_dets("yoloe", SAVED, om)
+    assert got.shape == want.shape and vi.np.array_equal(got, want)
+
+
+def test_overlay_settings_change_the_picture_not_the_result(saved_run, tmp_path, monkeypatch):
+    no_models(monkeypatch)
+    out = str(tmp_path / "out")
+    a = pa.rerender(str(saved_run), ["yoloe"], frame=2, out=out)
+    b = pa.rerender(str(saved_run), ["yoloe"], frame=2, out=out, sets=["overlay.min_conf=0.6"])
+    assert a["n"] == b["n"] == 3
+    assert a["drawn"] == 3 and b["drawn"] == 1               # min_conf 아래는 결과에는 남고 그림에는 없다
+    assert a["key"]["line"] == b["key"]["line"] and a["key"]["settings"] != b["key"]["settings"]
+    assert a["overlay"] != b["overlay"]
+
+
+def test_same_line_and_same_settings_come_from_the_cache(saved_run, tmp_path, monkeypatch):
+    no_models(monkeypatch)
+    out = str(tmp_path / "out")
+    first = pa.rerender(str(saved_run), ["yoloe"], frame=2, out=out)
+    calls = []
+    monkeypatch.setattr(pa, "_vision", lambda: calls.append(1))     # 캐시가 맞으면 vision_infer 를 부르지 않는다
+    again = pa.rerender(str(saved_run), ["yoloe"], frame=2, out=out)
+    assert again["cache"] == "hit" and again["overlay"] == first["overlay"] and not calls
+    assert again["n"] == first["n"] and again["drawn"] == first["drawn"]
+
+
+def test_a_new_result_line_for_the_same_frame_is_a_new_key(saved_run, tmp_path, monkeypatch):
+    vi = no_models(monkeypatch)
+    out = str(tmp_path / "out")
+    a = pa.rerender(str(saved_run), ["yoloe"], frame=3, out=out)
+    jl = saved_run / "vision" / "yoloe" / "results.jsonl"
+    with open(jl, "a", encoding="utf-8") as f:              # 같은 장을 다시 돌린 결과가 뒤에 붙었다
+        f.write(_v2_line(vi, 3, SAVED[:1]) + "\n")
+    b = pa.rerender(str(saved_run), ["yoloe"], frame=3, out=out)
+    assert a["key"]["line"] != b["key"]["line"] and b["cache"] == "miss" and b["n"] == 1
+
+
+def test_a_frame_picture_picks_its_own_frame_and_folders_find_the_run(saved_run, tmp_path, monkeypatch):
+    no_models(monkeypatch)
+    out = str(tmp_path / "out")
+    assert pa.rerender(str(saved_run / "frames" / "000000003.jpg"), ["yoloe"], out=out)["frame"] == 3
+    assert pa.rerender(str(saved_run / "frames"), ["yoloe"], out=out)["frame"] == 2
+    src = pa.rerender(str(saved_run.parent), ["targeted", "yoloe"], out=out)     # 소스 폴더 → 결과가 있는 실행 · 모델
+    assert src["model"] == "yoloe" and Path(src["run"]) == saved_run
+    monkeypatch.setenv("DS_HOME", str(tmp_path))             # --run 없이 → DS_HOME/stream_data 에서 가장 최근
+    assert Path(pa.rerender(None, ["yoloe"], out=out)["run"]) == saved_run
+
+
+def test_an_empty_results_file_is_skipped_for_the_next_model(saved_run, tmp_path, monkeypatch):
+    """모델을 켰다 바로 끄면 빈 results.jsonl 이 남는다 — 그것을 고르면 「결과 파일이 비었습니다」로 멈췄다"""
+    no_models(monkeypatch)
+    empty = saved_run / "vision" / "targeted" / "results.jsonl"
+    empty.parent.mkdir(parents=True)
+    empty.write_text("", encoding="utf-8")
+    res = pa.rerender(str(saved_run / "frames" / "000000002.jpg"), ["targeted", "yoloe"], out=str(tmp_path / "out"))
+    assert res["ok"] and res["model"] == "yoloe" and res["frame"] == 2
+
+
+def test_rerender_tells_what_to_do_when_there_is_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("DS_HOME", str(tmp_path))
+    with pytest.raises(pa.Bad, match="실행하면 생깁니다"):
+        pa.rerender(None, ["yoloe"], out=str(tmp_path / "out"))
+    with pytest.raises(pa.Bad, match="깊이 모델"):
+        pa.rerender(None, ["unidepth"], out=str(tmp_path / "out"))
+
+
+def test_rerender_draws_the_saved_roi_and_lets_the_overlay_hide_it(saved_run, tmp_path, monkeypatch):
+    vi = no_models(monkeypatch)
+    jl = saved_run / "vision" / "yoloe" / "results.jsonl"
+    jl.write_text(_v2_line(vi, 1, SAVED, roi={"version": 1, "rects": [[0.0, 0.0, 0.5, 0.5]]}) + "\n",
+                  encoding="utf-8")
+    out = str(tmp_path / "out")
+    on = pa.rerender(str(saved_run), ["yoloe"], out=out)
+    p = tmp_path / "prof.json"
+    p.write_text(json.dumps({"models": {"yoloe": {"overlay": {"roi": False}}}}), encoding="utf-8")
+    off = pa.rerender(str(saved_run), ["yoloe"], out=out, profile=str(p))
+    a, b = vi.cv2.imread(on["overlay"]), vi.cv2.imread(off["overlay"])
+    assert a.shape == b.shape and not vi.np.array_equal(a, b)
+
+
+def test_the_torch_free_palette_is_ultralytics_palette():
+    plotting = pytest.importorskip("ultralytics.utils.plotting")
+    for i in range(45):
+        assert tuple(pa.class_color_np(i)) == tuple(plotting.colors(i, True))
+
+
+def test_old_cache_pictures_are_pruned(tmp_path):
+    for i in range(5):
+        (tmp_path / ("rr_x_%d.jpg" % i)).write_bytes(b"x")
+        (tmp_path / ("rr_x_%d.json" % i)).write_text("{}")
+    pa.prune_cache(tmp_path, keep=2)
+    assert len(list(tmp_path.glob("rr_*.jpg"))) == 2 and len(list(tmp_path.glob("rr_*.json"))) == 2
+
+
+def test_rerender_cli_json_is_the_only_stdout(saved_run, tmp_path, capsys):
+    assert pa.main(["--rerender", "--run", str(saved_run), "--model", "yoloe", "--frame", "1",
+                    "--out", str(tmp_path / "out"), "--json"]) == 0
+    got = json.loads(capsys.readouterr().out)
+    for k in ("ok", "overlay", "ms", "n", "drawn", "source", "frame"):
+        assert k in got
+    assert got["source"] == "cached" and got["frame"] == 1 and got["n"] == 1
+    assert pa.main(["--rerender", "--run", str(tmp_path / "nowhere"), "--model", "yoloe", "--json"]) == 1
+    bad = json.loads(capsys.readouterr().out)
+    assert bad["ok"] is False and bad["why"] and bad["source"] == "cached"
+
+
+# ---------------------------------------------------------------- 상주 워커
+def test_serve_answers_one_json_line_per_request(saved_run, tmp_path):
+    import io
+    out = str(tmp_path / "out")
+    reqs = [{"id": 1, "op": "ping"},
+            {"id": 2, "op": "rerender", "run": str(saved_run), "model": ["yoloe"], "out": out},
+            {"id": 3, "op": "rerender", "run": str(tmp_path / "nowhere"), "model": ["yoloe"], "out": out},
+            {"id": 4, "op": "rerender", "run": str(saved_run), "model": ["yoloe"], "out": out, "no_cache": True,
+             "set": ["overlay.min_conf=0.6"]},
+            {"id": 5, "op": "quit"},
+            {"id": 6, "op": "ping"}]                        # quit 뒤는 읽지 않는다
+    inp = io.StringIO("\n".join(json.dumps(r) for r in reqs) + "\n")
+    buf = io.StringIO()
+    assert pa.serve(inp, buf) == 0
+    rows = [json.loads(ln) for ln in buf.getvalue().splitlines()]
+    assert rows[0]["op"] == "hello"
+    by = {r.get("id"): r for r in rows[1:]}
+    assert set(by) == {1, 2, 3, 4, 5}
+    assert by[2]["ok"] and by[2]["source"] == "cached" and Path(by[2]["overlay"]).is_file()
+    assert by[3]["ok"] is False and by[3]["why"]           # 틀린 요청에도 워커는 살아 다음 것을 받는다
+    assert by[4]["ok"] and by[4]["drawn"] == 1
+    assert all(ln.isascii() for ln in buf.getvalue().splitlines())
+
+
+def test_a_resident_runner_cache_loads_a_model_once(shot, tmp_path):
+    """상주 워커의 「실제로 돌려 보기」 — 같은 모델 설정이면 두 번째부터 다시 적재하지 않는다"""
+    seen = []
+    cache = {}
+    first = run_preview(shot, tmp_path, frames=1, make=fake_maker(DETS, seen), runner_cache=cache)
+    again = run_preview(shot, tmp_path, frames=1, make=fake_maker(DETS, seen), runner_cache=cache)
+    assert first["ok"] and again["ok"]
+    assert len(seen) == 1
+    assert again["sides"]["a"]["shared_load"] == ["yoloe"]
+
+
+def test_a_profile_that_fails_for_non_overlay_reasons_still_draws(saved_run, tmp_path, monkeypatch):
+    """재식별 가중치가 없는 PC 처럼 그림과 상관없는 까닭으로 프로필 확정이 틀려도 오버레이 선택은 그대로 건다"""
+    vi = no_models(monkeypatch)
+    _vi, cc = pa._vision()
+    real = cc.resolve_profile
+
+    def picky(raw, cfg, models):
+        if (raw or {}).get("features"):
+            raise cc.ProfileError("객체 재식별에 필요한 가중치가 없음")
+        return real(raw, cfg, models)
+    monkeypatch.setattr(cc, "resolve_profile", picky)
+    out = str(tmp_path / "out")
+    plain = pa.rerender(str(saved_run), ["yoloe"], frame=2, out=out)
+    p = tmp_path / "prof.json"
+    p.write_text(json.dumps({"features": {"reid": True},
+                             "models": {"yoloe": {"overlay": {"label": ["name"]}}}}), encoding="utf-8")
+    res = pa.rerender(str(saved_run), ["yoloe"], frame=2, out=out, profile=str(p))
+    assert res["ok"] is True and res["n"] == 3
+    assert res["warn"] and "재식별" in res["warn"][0]
+    a, b = vi.cv2.imread(plain["overlay"]), vi.cv2.imread(res["overlay"])
+    assert not vi.np.array_equal(a, b)                     # 라벨에서 신뢰도를 뺀 선택이 그림에 들어갔다

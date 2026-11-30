@@ -4,11 +4,14 @@
 
 모델 · Redis 없이 돈다(가짜 Redis · 가짜 targeted 실행기).
 """
+import pytest
 import json
 import math
 
 import cue_catalog as cc
 import vision_infer as vi
+
+pytestmark = pytest.mark.weights            # 받은 가중치가 있어야 돈다 (없으면 건너뜀)
 
 
 class FakeRedisError(Exception):

@@ -1,0 +1,14 @@
+citywalker_nav — data_stream 외부 기능 팩
+
+이 폴더의 citywalker_model.py 는 다음을 옮겨 고친 것이다 (Apache License 2.0, 사본: ./LICENSE):
+  - ai4ce/citywalker (Hugging Face, revision 1b5d169e8eabe4b13e681df30bcbc08b20022a0b)
+    modeling_citywalker.py · configuration_citywalker.py
+  - 원본: https://github.com/ai4ce/CityWalker (commit ab0ef60b17dc4d1d16c7d95dd143e6dac91abed1)
+    Liu, Li, Jiang, Sujay, Yang, Zhang, Abanes, Zhang, Feng —
+    "CityWalker: Learning Embodied Urban Navigation from Web-Scale Videos", CVPR 2025.
+바꾼 점은 citywalker_model.py 머리말에 적었다.
+
+가중치(weights/model.safetensors, git 에 없음 — 설치 때 받아 sha256 으로 확인)는 위 Hugging Face 저장소의
+것이며 Apache-2.0 이다. 그 안에 든 DINOv2 ViT-B/14 뼈대 가중치는 Meta 의 DINOv2 (Apache-2.0) 이다.
+
+보증 없음 (AS IS). 이 팩은 권고 경로를 그리기만 하며 성능을 보장하지 않는다.

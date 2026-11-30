@@ -24,6 +24,9 @@ criticality(gpu_priority — 옛 요청은 mission)와 trigger 를 갖는다. �
 다음 poll 에서 다시 쓴다(Redis 장애 동안 이벤트를 잃지 않는다).
 """
 import json
+import os
+import signal
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -124,11 +127,12 @@ class Controller:
                  clock=time.time, log=print, gpus=probe.gpus, cpu_executor=None):
         self._resubmit = {}                                # request_id → submit 인자 (빠진 입력 대기 소스가 들어오면 다시 배치)
         self.r, self.state, self.ex, self.mem = redis_client, state, executor, memory
+        self.ext_popen = None                         # 외부 팩 단위를 띄울 Popen — cli run 만 넣는다(없으면 명령만 적는다)
         self.cpu_ex = cpu_executor                    # k3s CPU 실행기 (orchestrator 가 주입) — 없으면 파이에 못 둔다
         self.local = local_node or probe.node_name()
         self.cluster, self.clock, self.log, self.gpus = cluster, clock, log, gpus
-        self.cfg = cfg if cfg is not None else settings.load_vision_config()   # + config/vision_config.local.yaml (D1)
-        self.reg = load_yaml(REGISTRY)
+        self.cfg = cfg if cfg is not None else settings.load_vision_config()   # + config/vision_config.local.yaml
+        self.reg = fnc.with_extensions(load_yaml(REGISTRY))   # 등록한 외부 기능 팩을 공급자로 (extensions.overlay)
         self.reg_hash = mm.cfg_hash(REGISTRY, {}, [])
         self.writer = StreamWriter(redis_client, maxlen=2000)
 
@@ -273,6 +277,17 @@ class Controller:
                 "mem_alloc_mb": mem.get("MemTotal", 0.0),
                 "mem_now_mb": mem.get("MemTotal", 0.0) - mem.get("MemAvailable", 0.0), "net": {}}
 
+    def local_node_live(self):
+        """실행 중 감시용 로컬(서버) 노드 — **로컬 측정**으로 신선도를 판정한다 (2026-11-30).
+
+        k3s 노드 소스는 이 기기를 is_local 로 건너뛴다(로컬 기록기 몫) — 그래서 poll_cpu 의 노드 목록에 로컬 노드가
+        없었고, 서버에 놓인 기기 단계 파드(launch_cpu pod_here)는 「노드 없음」으로 NODE_BAD_GRACE_S(30초) 뒤 파이로
+        옮겨졌다(2026-11-30 실측). 이 기기는 오케스트레이터 자신이 도는 곳이라 /proc · nvidia-smi 를 지금 읽었으면
+        신선하다. 둘 다 못 읽었을 때만 stale 이다."""
+        n = self.local_node_snapshot()
+        measured = float(n.get("mem_alloc_mb") or 0) > 0 or bool(n.get("gpus"))
+        return dict(n, ready=bool(n.get("ready")) or measured, stale=not measured, freshness="local")
+
     # ------------------------------------------------------------ 요청
     def cpu_specs(self, names, task_specs=None):
         specs = task_specs if task_specs is not None else (self.reg.get("cpu_tasks") or {})
@@ -284,6 +299,95 @@ class Controller:
             if not t.get("image"):                      # 이미지가 없으면 파이에 못 둔다 → data_stream 기기만
                 t["roles"] = [r for r in t.get("roles", []) if r == "gpu"]
             out.append(t)
+        return out
+
+    def device_picks(self, functions, profile=None):
+        """기기 단계 슬롯까지 채운 선택 → (선택, 채운 선택, 저절로 고른 것). 틀린 프로필은 ValueError.
+
+        선택      slot_selection 그대로 (계획 slots 칸 — 사람이 고른 것과 기본값)
+        채운 선택 기기 단계 명령이 부르는 빈 슬롯을 가장 가벼운 선택지로 채운 것 — 요청량 · 파드 명령이 이것을 쓴다
+        저절로    {기능: {device: {역할: 모델}}} 채운 것만 (계획 slots_auto 칸)"""
+        contract = self.function_contract()
+        sel = self.slot_selection(functions, profile)
+        picks = slt.check_picks(self.reg, contract, (profile or {}).get("functions"))
+        filled, auto = slt.fill_device_slots(self.reg, contract, sel, picks)
+        return sel, filled, auto
+
+    def robot_table(self):
+        """레지스트리 robots 절 (로봇 능력표). 깨져 있으면 빈 사전으로 두고 알린다 — needs.robot 단계는 그때 대상이 없다"""
+        try:
+            return fnc.robots(self.reg)
+        except ValueError as e:
+            self.log("로봇 능력표(robots)를 읽지 못함: %s" % e)
+            return {}
+
+    def target_robots(self, stages, functions, sources):
+        """needs.robot 이 있는 단계에 대상 로봇(robot_targets)을 단다 — 고른 소스 중 그 능력을 모두 가진 것.
+        대상은 바꿀 수 있다(고른 소스가 곧 후보다). 비면 배치가 no_robot_capability 로 거절한다"""
+        table = None
+        out = []
+        for st in stages:
+            if not (st.get("needs") or {}).get("robot"):
+                out.append(st)
+                continue
+            if table is None:
+                table = self.robot_table()
+            if st.get("source"):
+                cands = [st["source"]]
+            elif isinstance(functions, dict):
+                cands = [s for s, v in functions.items() if st["function"] in (v or ())]
+            else:
+                cands = list(sources or ())
+            out.append(dict(st, robot_targets=fnc.robot_targets(st, cands, table)))
+        return out
+
+    def small_nodes(self):
+        """레지스트리 근거의 작은 노드 (Pi 3 급) — models.*.bench.pi3.nodes 에 적힌 노드 이름들"""
+        if not hasattr(self, "_small_nodes"):
+            names = set()
+            for m in (self.reg.get("models") or {}).values():
+                pi3 = ((m or {}).get("bench") or {}).get("pi3") if isinstance((m or {}).get("bench"), dict) else None
+                if isinstance(pi3, dict):
+                    names |= {str(x) for x in (pi3.get("nodes") or ())}
+            self._small_nodes = names
+        return self._small_nodes
+
+    def with_class(self, nodes):
+        """노드에 device_class(pi3) 를 단다 — 레지스트리 근거. 배치의 기기 단계 상한(placement.small_node)이 본다"""
+        small = self.small_nodes()
+        return [dict(n, device_class="pi3") if n.get("name") in small and not n.get("device_class") else n
+                for n in nodes]
+
+    def ready_stages(self, stages, filled, pods=True):
+        """펼친 단계에 실행체 · 요청량을 단다 (2026-11-30, 자점검 261127 두 원인).
+
+        기기 단계마다
+          executor  pod | local | none (functions.executor) — none 이면 배치가 놓지 않는다(optional 이면 품질만 낮춤)
+                    pods 가 거짓(k3s · CPU 실행기가 없음)이면 파드를 띄울 곳이 없다 — local_command 가 있으면 local,
+                    없으면 none
+          요청량    슬롯에 고른 모델의 메모리 × MODEL_MEM_FACTOR (functions.size_stage, 근거 request_basis)
+        서버 단계는 그대로다 (GPU Executor 가 맡는다 — image 없이도 돈다).
+        extension 단계(외부 팩이 제공, 2026-11-30)는 두 단계 모두 executor="extension" 이고 data_stream 기기에만 놓인다."""
+        models = self.reg.get("models") or {}
+        out = []
+        for st in stages:
+            if st.get("extension"):                     # 외부 팩(Provider) — 팩이 설치된 data_stream 기기에서만 (두 단계 모두)
+                kind, why = fnc.executor(st)
+                out.append(dict(st, executor=kind, executor_why=why,
+                                roles=[r for r in (st.get("roles") or []) if r == "gpu"]))
+                continue
+            if st.get("stage") != "device":
+                out.append(st)
+                continue
+            picks = ((filled or {}).get(st["function"]) or {}).get("device") or {}
+            kind, why = fnc.executor(st, picks)
+            if kind == "pod" and not pods:
+                kind, why = (("local", "k3s 없음 — data_stream 기기 명령으로") if st.get("local_command")
+                             else ("none", "k3s 없음 — 기기 단계 파드를 띄울 곳이 없음 (실행체는 이미지뿐)"))
+            one = dict(fnc.size_stage(st, picks, models), executor=kind, executor_why=why)
+            if kind == "local":
+                one["roles"] = [r for r in (one.get("roles") or []) if r == "gpu"]
+            out.append(one)
         return out
 
     def function_contract(self):
@@ -363,22 +467,29 @@ class Controller:
             except Exception as e:  # noqa: BLE001 — 노드를 못 읽어도 서버 하나는 고를 수 있다
                 ok, why = False, "k3s 확인 실패: %s" % e
                 nodes = []
-        snap = self.with_limits([self.local_node_snapshot()] + [n for n in nodes if n.get("name") != self.local],
-                                limits)
+        snap = self.with_limits(self.with_class(
+            [self.local_node_snapshot()] + [n for n in nodes if n.get("name") != self.local]), limits)
         units = []
         contract = self.function_contract()
         if functions:
             srcs = None if isinstance(functions, dict) else sorted(sources or ())
             stages, _res, _oth = fnc.expand(contract, functions, sources=srcs)
+            try:
+                _sel, filled, _auto = self.device_picks(functions, profile)
+            except ValueError:
+                filled = {}
+            # 요청량 · 실행체는 배치와 같은 셈으로 (pods 는 k3s 가 읽힐 때만 — 화면이 「예상 사용」을 그대로 보여 준다)
+            stages = self.ready_stages(stages, filled, pods=(ok and self.cpu_ex is not None))
             for st in stages:
                 g = contract[st["function"]]
-                units.append({"unit": st["unit"], "function": st["function"], "stage": st["stage"],
-                              "source": st.get("source"), "pin": st["pin"], "roles": list(st["roles"]),
-                              "options": list(g.get("options") or []),
-                              "pattern": g["pattern"], "criticality": g["criticality"], "optional": st["optional"],
-                              "legacy": g["legacy"], "note": st["note"],
-                              "cpu_m": st["cpu_m"], "mem_mb": st["mem_mb"],
-                              "must_device": placement.must_on_device(st)})
+                units.append(dict({"unit": st["unit"], "function": st["function"], "stage": st["stage"],
+                                   "source": st.get("source"), "pin": st["pin"], "roles": list(st["roles"]),
+                                   "options": list(g.get("options") or []),
+                                   "pattern": g["pattern"], "criticality": g["criticality"],
+                                   "optional": st["optional"], "legacy": g["legacy"], "note": st["note"],
+                                   "cpu_m": st["cpu_m"], "mem_mb": st["mem_mb"],
+                                   "must_device": placement.must_on_device(st)},
+                                  **{k: st[k] for k in ("request_basis", "executor", "executor_why") if st.get(k)}))
         else:
             for fn, g in sorted(contract.items()):
                 if g["pattern"] not in fnc.PLACEABLE:
@@ -533,8 +644,8 @@ class Controller:
                 waiting.append(s)
             else:
                 infos[s] = info
-        snapshot = {"nodes": self.with_limits(
-                        [self.local_node_snapshot()] + [n for n in nodes if n.get("name") != self.local], limits),
+        snapshot = {"nodes": self.with_limits(self.with_class(
+                        [self.local_node_snapshot()] + [n for n in nodes if n.get("name") != self.local]), limits),
                     "costs": {}}
         groups, vision_off = (self.vision_groups(models, assign, infos) if (infos and models) else ([], []))
         for g in groups:
@@ -545,11 +656,21 @@ class Controller:
         if mode != "k3s" or self.cpu_ex is None:        # k3s 가 없으면 CPU 작업도 data_stream 기기에만
             specs = [dict(t, roles=[r for r in t.get("roles", []) if r == "gpu"]) for t in specs]
         stages, residents, others = [], [], []
+        sel = filled = auto = None
         if functions:
             # 기능은 소스마다 다를 수 있다 — {소스: [기능...]} 이면 그대로, 목록이면 고른 소스 전부에 같은 기능.
             # 카메라를 보는 기기 단계만 소스 수만큼 늘어난다 (functions.expand)
             srcs = None if isinstance(functions, dict) else sorted(infos)
             stages, residents, others = fnc.expand(self.function_contract(), functions, sources=srcs)
+            try:
+                sel, filled, auto = self.device_picks(functions, profile)
+            except ValueError as e:
+                sel = filled = auto = None
+                self.log("역할 슬롯 선택이 틀림 — 계획에 싣지 않음: %s" % e)
+            # 실행체 · 요청량 (2026-11-30) — 실행체 없는 기기 단계는 놓지 않고, 요청량은 고른 모델로 센다
+            stages = self.ready_stages(stages, filled if filled is not None else {},
+                                       pods=(mode == "k3s" and self.cpu_ex is not None))
+            stages = self.target_robots(stages, functions, sorted(infos))   # needs.robot — 대상 로봇 (2026-11-30)
             if mode != "k3s" or self.cpu_ex is None:     # k3s 가 없으면 기능 단계도 data_stream 기기에만
                 stages = [dict(s, roles=[r for r in (s.get("roles") or []) if r == "gpu"]) for s in stages]
         req = {"request_id": request_id,
@@ -566,17 +687,18 @@ class Controller:
             req["manual"] = dict(manual)
         self._specs = {t["task"]: t for t in specs}
         self._stages = {st["unit"]: st for st in stages}   # 기능 단계 — 파이에 띄울 때 image · command · 슬롯을 싣는다
-        # 소스 → 그 카메라가 달린 노드 (ds.source 라벨). 기기 단계가 그 노드에 놓이면 카메라를 직접 읽는다
-        self._source_nodes = {n["source"]: n["name"] for n in snapshot["nodes"] if n.get("source") and n.get("name")}
+        # 소스 → 그 카메라가 달린 노드 (ds.source 라벨). 기기 단계가 그 노드에 놓이면 카메라를 직접 읽는다.
+        # 배치도 이것을 본다(2026-11-30) — 소스에 묶인 카메라 단계는 그 노드나 그 영상을 받는 서버에만 둔다
+        self._source_nodes = placement.source_nodes(snapshot["nodes"])
+        snapshot["source_nodes"] = dict(self._source_nodes)
         plan = placement.plan(req, snapshot, self.reg_hash, self.local)
         if functions:
             # 역할 슬롯 고른 것 — 기기 단계 것도 오케스트레이터가 보도록 계획에 싣는다 (비전은 서버 쪽만 따른다)
-            try:
-                plan["slots"] = self.slot_selection(functions, profile)
-            except ValueError as e:
-                plan["slots"] = {}
-                self.log("역할 슬롯 선택이 틀림 — 계획에 싣지 않음: %s" % e)
-            self._slot_pick = plan["slots"]
+            plan["slots"] = sel if sel is not None else {}
+            if auto:
+                plan["slots_auto"] = auto                # 칸 추가 — 비어 있던 기기 슬롯을 저절로 고른 것
+            # 파드 명령은 채운 선택으로 — 요청량을 센 모델과 띄우는 모델이 같아야 한다
+            self._slot_pick = filled if filled is not None else plan["slots"]
             # 작업 그래프 (work/1) — 같은 소스 · 같은 모델 · 같은 입력 크기의 일은 한 번만, 쓰는 기능들을 묶는다.
             # 칸 추가만 한다(work · work_warnings · …). 틀린 function_params 는 ValueError (부르는 쪽이 알린다)
             plan.update(self.work_plan(functions, sorted(infos), profile, fps, plan))
@@ -794,13 +916,45 @@ class Controller:
         rec = {"unit_id": uid, "kind": "cpu", "task": u["task"], "node": u["node"], "requests": u["requests"],
                "limits": u["limits"], "priority_class": u["priority_class"], "request_id": rid, "execution_id": xid,
                "status": "starting", "started_at": self.clock(), "replaces": replaces, **_stream_tags(u)}
-        if u["node"] == self.local or self.cpu_ex is None:
+        st = (getattr(self, "_stages", {}) or {}).get(u["task"]) or {}
+        # 칸 추가 (2026-11-30) — cli status --json 이 단위마다 {unit, function, stage, source, node, state, fps, executor} 를 낸다
+        for k in ("source", "executor", "robot_targets", "approval"):
+            v = u.get(k) if u.get(k) is not None else st.get(k)
+            if v is not None:
+                rec[k] = v
+        if st.get("fps") is not None:
+            rec["fps_target"] = st["fps"]
+        launch = self.stage_launch(u["task"])
+        # 서버에 놓인 기기 단계(파드 실행체)는 k3s 로 그 노드에 띄운다 (2026-11-30) — 그 소스의 파이가 못 받을 때의
+        # 대안이 「적어만 두고 안 도는」 자리가 되지 않게. k3s 가 없거나 실행체가 파드가 아니면 예전처럼 local 이다
+        pod_here = bool(launch) and mode == "k3s" and self.cpu_ex is not None and \
+            ((getattr(self, "_stages", {}) or {}).get(u["task"]) or {}).get("stage") == "device"
+        if st.get("extension"):
+            # 외부 팩(Provider) — 명령만 적는다. 실행은 ds_resources.extensions 가 맡는다(계약 functions.EXTENSION_COMMAND).
+            # approval: human 단계(nav_drive)는 보고 → 웹 화면 경로 오버레이 → 사람 승인 뒤에만 돈다 — 여기서 띄우지 않는다
+            rec.update(status="local", executor="extension", where="data_stream 기기 (외부 팩)",
+                       command=fnc.extension_command(dict(st, source=u.get("source") or st.get("source")),
+                                                     unit_id=uid, node=u["node"]))
+            if st.get("approval") == "human":
+                rec["approved"] = False
+            elif self.ext_popen is not None and u["node"] == self.local:
+                rec.update(self.spawn_ext(uid, rec["command"]))
+            self.state.put_unit(uid, rec)
+            self.emit("applied", rid, execution_id=xid, mode=mode,
+                      reason="실행 준비: %s, %s (외부 팩%s)" % (u["task"], u["node"],
+                                                          " — 사람 승인 전에는 움직이지 않음"
+                                                          if st.get("approval") == "human" else ""),
+                      detail={"unit_id": uid, "node": u["node"], "executor": "extension"}, **_stream_tags(u))
+            return uid
+        if (u["node"] == self.local and not pod_here) or self.cpu_ex is None:
             rec.update(status="local", where="data_stream 기기 (런처가 띄우는 기존 방식)")
+            rec.setdefault("executor", "local")
             self.state.put_unit(uid, rec)
             self.emit("applied", rid, execution_id=xid, mode=mode, reason="실행: CPU 작업 %s, %s (data_stream 기기)" % (u["task"], self.local),
                       detail={"unit_id": uid, "node": u["node"], "note": u.get("reason")}, **_stream_tags(u))
             return uid
-        rec.update(self.stage_launch(u["task"]))
+        rec.update(launch)
+        rec["executor"] = "pod"
         try:
             self.cpu_ex.launch(rec)
         except Exception as e:  # noqa: BLE001
@@ -808,12 +962,49 @@ class Controller:
             self.state.put_unit(uid, rec)
             self.emit("failed", rid, execution_id=xid, mode=mode, reason="CPU 작업을 못 띄움: %s" % e,
                       code="cpu_launch_failed", detail={"unit_id": uid}, **_stream_tags(u))
+            self.degrade_function(rid, xid, mode, u, "CPU 작업을 못 띄움: %s" % str(e)[:160])
             return uid
         self.state.put_unit(uid, rec)
         self.emit("applied", rid, execution_id=xid, mode=mode, reason="실행: CPU 작업 %s, %s (k3s 파드)" % (u["task"], u["node"]),
                   detail={"unit_id": uid, "node": u["node"], "requests": u["requests"], "limits": u["limits"],
                           "priority_class": u["priority_class"]}, **_stream_tags(u))
         return uid
+
+    def degrade_function(self, rid, xid, mode, u, why):
+        """CPU 단위가 실패하면 그 기능 판정을 낮춘다 (2026-11-30, 자점검 261127 — 실패한 단계가 있는데 ok 로 남았다).
+
+        요청 기록 plan.functions.<기능> 을 고친다: ok → degraded, quality 는 빠진 쪽으로(기기 실패 → server_only),
+        failed_units(칸 추가)에 그 단위를 더한다. rejected 는 그대로 둔다. degraded 기록을 한 건 남긴다.
+        기능 단계가 아닌 단위(옛 cpu_tasks)는 아무것도 하지 않는다."""
+        fn, side = u.get("function"), u.get("stage")
+        req = self.state.data["requests"].get(rid)
+        if not fn or not req:
+            return None
+        plan = dict(req.get("plan") or {})
+        funcs = dict(plan.get("functions") or {})
+        g = dict(funcs.get(fn) or {})
+        if not g or g.get("verdict") == "rejected":
+            return None
+        failed = list(g.get("failed_units") or [])
+        if u["task"] not in failed:
+            failed.append(u["task"])
+        g["failed_units"] = failed
+        if g.get("verdict") == "ok":
+            g["verdict"] = "degraded"
+            # 같은 단계의 다른 소스 단위가 아직 돌면 그 쪽 품질은 그대로다 — 일부 소스만 빠졌다
+            alive = [x for x in plan.get("cpu_units") or [] if x.get("function") == fn and x.get("stage") == side
+                     and x.get("task") not in failed]
+            if not alive:
+                g["quality"] = placement.STAGE_QUALITY.get(side, g.get("quality"))
+            g["reason"] = "실행 실패: %s — %s" % (u["task"], why)
+        funcs[fn] = g
+        plan["functions"] = funcs
+        self.state.put_request(rid, dict(req, plan=plan))
+        return self.emit("degraded", rid, execution_id=xid, mode=mode, code="cpu_launch_failed",
+                         reason="기능 %s 낮춤 — %s 실행 실패 (%s)" % (fn, u["task"], why),
+                         detail={"function": fn, "unit": u["task"], "verdict": g["verdict"],
+                                 "failed_units": failed},
+                         **_stream_tags(dict(u, quality=g.get("quality"))))
 
     def heartbeat_age(self, uid):
         try:
@@ -831,13 +1022,16 @@ class Controller:
         spec = ((getattr(self, "_specs", {}) or {}).get(u["task"])
                 or (placement.stage_task(st) if st else None) or self.cpu_specs([u["task"]])[0])
         out = {"cpu_units": [], "refused": []}
-        placement.place_cpu(spec, [n for n in nodes if n["name"] != u["node"]] + [self.local_node_snapshot()],
+        placement.place_cpu(spec, self.with_class([n for n in nodes if n["name"] not in (u["node"], self.local)])
+                            + ([self.local_node_live()] if u["node"] != self.local else []),
                             out, self.local)
         if not out["cpu_units"]:
             ref = (out["refused"] or [{}])[0]
-            return self.emit("failed", u["request_id"], execution_id=u["execution_id"], mode="k3s",
-                             reason="%s — 옮길 노드 없음" % reason, code=ref.get("code") or "no_node",
-                             detail={"unit_id": u["unit_id"], "refused": out["refused"]})
+            ev = self.emit("failed", u["request_id"], execution_id=u["execution_id"], mode="k3s",
+                           reason="%s — 옮길 노드 없음" % reason, code=ref.get("code") or "no_node",
+                           detail={"unit_id": u["unit_id"], "refused": out["refused"]})
+            self.degrade_function(u["request_id"], u["execution_id"], "k3s", u, "%s — 옮길 노드 없음" % reason)
+            return ev
         new = out["cpu_units"][0]
         nid = self.launch_cpu(u["request_id"], u["execution_id"], "k3s", new, replaces=u["unit_id"])
         return self.emit("replanned", u["request_id"], execution_id=u["execution_id"], mode="k3s",
@@ -865,6 +1059,8 @@ class Controller:
                                             basis="saved", reason="k3s 응답 없음 — 파이 작업 상태를 확인할 수 없음 (%s)" % why))
             return events
         by_name = {n["name"]: n for n in nodes}
+        if any(u.get("node") == self.local for u in units.values()):
+            by_name[self.local] = self.local_node_live()    # 로컬 노드는 로컬 측정으로 (k3s 목록에는 없다)
         now = self.clock()
         for uid, u in units.items():
             if u.get("k3s_down_emitted"):
@@ -899,7 +1095,7 @@ class Controller:
 
     # ------------------------------------------------------------ 감시
     def gpu_where(self, node):
-        """사람이 읽는 실행 위치 — 「book-4vg1edpvi5 GPU (NVIDIA GeForce RTX 4050 Laptop GPU)」"""
+        """사람이 읽는 실행 위치 — 「gpu-laptop GPU (NVIDIA GeForce RTX 4050 Laptop GPU)」"""
         if node != self.local:
             return "%s GPU" % node
         if not hasattr(self, "_gpu_name"):
@@ -1024,6 +1220,38 @@ class Controller:
                 self.state.update_unit(uid, low_since=None, degraded_emitted=False)
         return events
 
+    def spawn_ext(self, uid, cmd):
+        """외부 팩 단위(executor extension)를 이 기기에서 띄운다 → 단위 기록에 더할 칸 {pid, log} 또는 {launch_error}.
+        같은 프로세스 그룹으로 띄워 오케스트레이터 창을 닫으면 같이 끝난다. 남으면 다음 run 의 cleanup_previous 가 멈춘다."""
+        argv = [sys.executable] + list(cmd[1:]) if cmd and cmd[0] == "python" else list(cmd)
+        logd = self.state.path.parent / "logs"
+        try:
+            logd.mkdir(parents=True, exist_ok=True)
+            f = open(logd / (uid + ".log"), "ab")
+            p = self.ext_popen(argv, cwd=str(REPO), stdout=f, stderr=-2)    # -2 = subprocess.STDOUT
+            f.close()
+            self.log("외부 팩 단위 실행: %s (pid %s)" % (uid, p.pid))
+            return {"pid": p.pid, "log": str(logd / (uid + ".log"))}
+        except Exception as e:  # noqa: BLE001
+            self.log("외부 팩 단위를 못 띄움: %s — %s" % (uid, e))
+            return {"launch_error": str(e)}
+
+    def stop_ext(self, request_id=None, reason="요청"):
+        """띄운 외부 팩 단위를 멈춘다 (request_id 가 없으면 전부). 반환: 멈춘 수"""
+        n = 0
+        for uid, u in self.state.units().items():
+            if u.get("executor") != "extension" or not u.get("pid") or u.get("status") != "local":
+                continue
+            if request_id is not None and u.get("request_id") != request_id:
+                continue
+            try:
+                os.kill(int(u["pid"]), signal.SIGTERM)
+            except (OSError, ValueError):
+                pass
+            self.state.update_unit(uid, status="stopped", reason=reason, ended_at=self.clock())
+            n += 1
+        return n
+
     def cleanup_previous(self, reason="이전 오케스트레이터 실행이 남긴 것"):
         """새 run 을 시작할 때: 지난 실행이 남긴 starting · loaded GPU 단위를 정리한다. 살아 있는 고아는 멈추고(GPU 를
         두 번 쓰지 않게), 죽은 것은 stopped 로 적는다 — Executor.poll 이 그것을 다시 띄우지 않게."""
@@ -1040,12 +1268,13 @@ class Controller:
                     self.cpu_ex.stop(u)
                 self.state.update_unit(uid, status="stopped", reason=reason, ended_at=self.clock())
                 n += 1
+        n += self.stop_ext(reason=reason)
         for key in self.ex.deferred():                      # 지난 실행이 미뤄 둔 GPU 단위 — 새 run 에서 들이지 않는다
             self.ex.undefer(key)
         return n
 
     def stop(self, request_id, reason="요청"):
-        n = 0
+        n = self.stop_ext(request_id, reason)
         for uid, u in self.state.units().items():
             if u.get("kind") == "cpu" and u.get("request_id") == request_id and u.get("status") in ("starting", "running"):
                 if self.cpu_ex is not None:

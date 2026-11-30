@@ -1,4 +1,4 @@
-# vision-cpu — core + CPU 로 도는 비전 조각 (D2, 2026-11-25). torch · CUDA 없음.
+# vision-cpu — core + CPU 로 도는 비전 조각. torch · CUDA 없음.
 #   CLIP ONNX 단서 검증(hazard_verify · target_assess) · ONNX 깊이 추적(depth_track) 처럼 onnxruntime 으로만 도는 것.
 #   ultralytics(YOLOE) 를 쓰는 선택지는 torch 가 필요하다 → vision-gpu.txt. CPU 판 YOLOE(ONNX)는 ds-vision-cpu 단계에서 더한다.
 #   설치:  pip install -r requirements/vision-cpu.txt

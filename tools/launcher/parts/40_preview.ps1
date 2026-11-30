@@ -42,12 +42,12 @@ $Str["pv_no_units"]   = @{ ko = "올리는 작업 없음"; en = "Nothing placed"
 $Str["pv_idle"]       = @{ ko = "작업 없는 노드: {0}"; en = "Nodes without work: {0}" }
 $Str["pv_raw"]        = @{ ko = "결과를 읽지 못해 원문을 그대로 보입니다"; en = "Could not read the result; showing the raw output" }
 
-# 색 — 배치 막대 · 범례와 같은 뜻으로 쓴다 (파랑 = 올린 작업, 빨강 = 넘침 · 거절, 회색 = 기다림)
+# 색 — 배치 막대 · 범례와 같은 뜻 · 같은 토큰(부품 05_theme)으로 쓴다 (파랑 = 올린 작업, 빨강 = 넘침 · 거절, 회색 = 기다림)
 $script:PvColor = @{
-    gpu = [System.Drawing.Color]::SteelBlue; cpu = [System.Drawing.Color]::LightSteelBlue
-    refused = [System.Drawing.Color]::IndianRed; degraded = [System.Drawing.Color]::Goldenrod
-    waiting = [System.Drawing.Color]::Silver; okText = [System.Drawing.Color]::DarkGreen
-    badText = [System.Drawing.Color]::Firebrick; dim = [System.Drawing.Color]::DimGray
+    gpu = $script:Theme.infoFg; cpu = (Theme-Mix "infoFg" 110)
+    refused = $script:Theme.errFg; degraded = $script:Theme.warnFg
+    waiting = (Theme-Mix "dim" 90); okText = $script:Theme.okFg
+    badText = $script:Theme.errFg; dim = $script:Theme.dim
 }
 
 function Pv-Text($ctlParent, $text, $x, $y, $w, $color = $null, $bold = $false) {
@@ -109,7 +109,7 @@ function Pv-Box($parent) {
     $body = New-Object System.Windows.Forms.Panel
     $body.Name = "pvBody"
     $body.AutoScroll = $true
-    $body.BackColor = [System.Drawing.Color]::White
+    $body.BackColor = $script:Theme.paper
     $body.Location = New-Object System.Drawing.Point(0, 42)
     $body.Size = New-Object System.Drawing.Size(($w - 2), ($h - 44))
     $box.Controls.Add($body)
@@ -120,7 +120,7 @@ function Pv-Node-Head($n) {
     if ($null -eq $n) { return "" }
     $bits = @()
     if ($n.source) { $bits += [string]$n.source }
-    if ($n.role) { $bits += [string]$n.role }
+    if ($n.role) { $bits += $(if (Get-Command Role-Name -ErrorAction SilentlyContinue) { Role-Name $n.role } else { [string]$n.role }) }
     $t = [string]$n.name
     if ($bits.Count) { $t += "  (" + ($bits -join ", ") + ")" }
     if ($null -ne $n.gpu) { $t += "  —  " + ((L "pv_gpu_mem") -f ([double]$n.gpu.used_mb / 1024), ([double]$n.gpu.total_mb / 1024)) }
@@ -162,7 +162,7 @@ function Hook-PreviewShow($parent, $planJson) {
     $basis = if ($p.basis -eq "live") { L "pv_live" } else { L "pv_saved" }
     $head.Text = ((L "pv_mode") -f $p.mode, $basis) + $(if ($p.why) { " — " + $p.why } else { "" }) + "`n" +
                  ((L "pv_counts") -f $gpuU.Count, $cpuU.Count, $refused.Count, $degraded.Count, $waiting.Count)
-    $head.ForeColor = $(if ($refused.Count) { $script:PvColor.badText } else { [System.Drawing.SystemColors]::ControlText })
+    $head.ForeColor = $(if ($refused.Count) { $script:PvColor.badText } else { $script:Theme.text })
     if ($p.caps -and $p.caps.cpu_tasks -eq $false) {
         $l = Pv-Text $body ((L "pv_cpu_block") -f $p.caps.why) 8 $y $w $script:PvColor.badText
         $y += $l.Height + 4
@@ -183,7 +183,7 @@ function Hook-PreviewShow($parent, $planJson) {
         if ($mineG.Count -eq 0 -and $mineC.Count -eq 0) { $idle += $nn; continue }
         $card = New-Object System.Windows.Forms.Panel
         $card.BorderStyle = "FixedSingle"
-        $card.BackColor = [System.Drawing.Color]::FromArgb(246, 248, 251)
+        $card.BackColor = $script:Theme.card
         $card.Location = New-Object System.Drawing.Point(6, $y)
         $card.Width = $w
         $body.Controls.Add($card)
@@ -256,6 +256,7 @@ function Hook-PreviewShow($parent, $planJson) {
         $y += 6
     }
     [void](Part-Hook "PreviewCards" @($body, $p))      # 카드마다 공유 작업 줄 (부품 50_workgraph)
+    [void](Part-Hook "PlanShown" @($p))                # 기능 단계 「배치」 구획이 같은 결과를 쓴다 (부품 60_functions)
     $body.ResumeLayout()
     $box.Visible = $true
     $box.BringToFront()
@@ -272,22 +273,22 @@ function Hook-PreviewRun($parent, [string[]]$argv) {
 }
 
 $script:PvFake = @'
-{"gpu_units":[{"unit":"gpu:yoloe","node":"book-4vg1edpvi5","models":["yoloe"],"sources":["pi13","robot1"],
+{"gpu_units":[{"unit":"gpu:yoloe","node":"gpu-laptop","models":["yoloe"],"sources":["pi13","robot1"],
   "fps_cap":{"pi13":10.0,"robot1":6.29},"need_mb":1560,"need_basis":"estimate","gpu_util":2.45,"limit_mode":"none",
   "admit":{"ok":true,"why":"","free_mb":6141,"room_mb":5841,"need_mb":1560}},
- {"unit":"gpu:river","node":"book-4vg1edpvi5","models":["river"],"sources":["a2"],"fps_cap":{"a2":5.0},
+ {"unit":"gpu:river","node":"gpu-laptop","models":["river"],"sources":["a2"],"fps_cap":{"a2":5.0},
   "need_mb":4200,"need_basis":"measured","gpu_util":0.6,"admit":{"ok":false,"why":"GPU 메모리 부족","room_mb":4281}}],
- "cpu_units":[{"task":"object_detect.server","node":"book-4vg1edpvi5","limit_mode":"none","placement_by":"auto",
+ "cpu_units":[{"task":"object_detect.server","node":"gpu-laptop","limit_mode":"none","placement_by":"auto",
   "requests":{"cpu_m":500,"mem_mb":2048}},
   {"task":"object_detect.device@pi13","node":"pi13","placement_by":"manual","limit_mode":"none","waived":["cpu"],
    "requests":{"cpu_m":300,"mem_mb":256}},
   {"task":"cam360_slice","node":"pi6","placement_by":"auto","reason":"비교 측정 전"}],
- "refused":[{"item":"cpu:object_detect.device@robot1","code":"no_sensor","reason":"그 작업이 필요한 센서를 가진 노드가 없음 — book-4vg1edpvi5 센서 camera 가 노드에 없음"}],
+ "refused":[{"item":"cpu:object_detect.device@robot1","code":"no_sensor","reason":"그 작업이 필요한 센서를 가진 노드가 없음 — gpu-laptop 센서 camera 가 노드에 없음"}],
  "degraded":[{"item":"fn:object_detect","reason":"device 단계가 없음 — optional 이라 품질만 낮춤 (cascade)"}],
  "waiting":[{"item":"input:pi13","reason":"입력 대기 — 영상 없음. 들어오면 바로 처리"},
             {"item":"input:robot1","reason":"입력 대기 — 영상 없음. 들어오면 바로 처리"}],
  "functions":{},"mode":"k3s","basis":"live","why":"","caps":{"cpu_tasks":true},"ok":true,"vision_off":["drone2"],
- "nodes":[{"name":"book-4vg1edpvi5","role":"gpu","ready":true,"stale":false,"source":null,
+ "nodes":[{"name":"gpu-laptop","role":"gpu","ready":true,"stale":false,"source":null,
            "gpu":{"total_mb":6141,"used_mb":300,"committed":0.0}},
           {"name":"pi13","role":"small","ready":true,"stale":false,"source":"pi13"},
           {"name":"pi6","role":"sensor","ready":true,"stale":false,"source":"realsense"},

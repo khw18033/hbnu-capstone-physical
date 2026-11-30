@@ -1,4 +1,4 @@
-"""웹 런처 HTTP 서버 — 표준 라이브러리 http.server 만 쓴다 (core, 2026-11-25, Docker 계획 D7).
+"""웹 런처 HTTP 서버 — 표준 라이브러리 http.server 만 쓴다 (core).
 
     python -m ds_resources.weblauncher [--host 127.0.0.1] [--port 10080] [--redis redis://127.0.0.1:6380/0]
                                        [--state-dir state]          (환경변수 DS_STATE_DIR 도 된다)

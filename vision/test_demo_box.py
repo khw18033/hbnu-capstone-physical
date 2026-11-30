@@ -18,8 +18,9 @@ import pytest
 BOX = Path(os.environ.get("DS_BOX_DETECTION") or "~/Box_Detection").expanduser()
 HERE = Path(__file__).resolve().parent
 
-pytestmark = pytest.mark.skipif(not (BOX / "demo/test/mqtt_box_receiver.py").exists(),
-                                reason="Box_Detection 저장소 없음")
+pytestmark = [pytest.mark.weights,                  # 받은 가중치가 있어야 돈다 (없으면 건너뜀)
+              pytest.mark.skipif(not (BOX / "demo/test/mqtt_box_receiver.py").exists(),
+                                 reason="Box_Detection 저장소 없음")]
 
 
 def _original():

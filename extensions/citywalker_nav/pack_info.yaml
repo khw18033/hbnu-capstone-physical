@@ -1,0 +1,41 @@
+# citywalker_nav 팩 부가 정보 — manifest(ext/1) 칸 밖의 것. 실행기 · 검사기는 읽지 않는다 (사람 · 보고용).
+note_en: >-
+  No performance guarantee — advisory-only pack to demonstrate the extension contract. Goal-conditioned model
+  (no goal-free exploration); goal defaults to 5 m ahead and a straight past trajectory is assumed without odometry.
+  step_m and camera parameters for image_path are assumptions. confidence is a fixed value.
+mode: forward_goal             # 목표 없는 탐색 대신 고정 전방 목표. ctx.goal_xy 로 바꿀 수 있다
+ctx_keys:                      # step(frame, ctx) 가 읽는 ctx 칸 (모두 선택)
+  ts: 초 (없으면 지금 시각) — 문맥 장 간격 판단
+  frame_n: 그대로 결과에 싣는다
+  goal_xy: "[x_m, y_m] 로봇 기준 목표 — 없으면 cfg.goal"
+  history_xy: "[[x_m, y_m] × 5] 로봇 기준 과거 위치(마지막이 지금 = [0,0]) — 없으면 곧은 가정"
+extra_outputs: [arrive_prob, proc_ms]   # nav/1 에 더한 칸
+upstream:
+  paper: "Liu et al., CityWalker: Learning Embodied Urban Navigation from Web-Scale Videos, CVPR 2025"
+  code: {git: https://github.com/ai4ce/CityWalker, commit: ab0ef60b17dc4d1d16c7d95dd143e6dac91abed1, license: Apache-2.0}
+  release_weights: https://github.com/ai4ce/CityWalker/releases/download/v1.0/CityWalker_2000hr.ckpt
+  hf_port: {repo: ai4ce/citywalker, revision: 1b5d169e8eabe4b13e681df30bcbc08b20022a0b, license: apache-2.0}
+  backbone: "DINOv2 ViT-B/14 (Meta, Apache-2.0) — 가중치가 model.safetensors 안에 들어 있다"
+license_evidence:
+  - url: https://github.com/ai4ce/CityWalker/blob/main/LICENSE
+    text: "Apache License Version 2.0, January 2004"
+  - url: https://huggingface.co/ai4ce/citywalker
+    text: "license: apache-2.0 … ## License — Apache-2.0, matching the upstream ai4ce/CityWalker repository."
+  - url: https://github.com/ai4ce/CityWalker#training
+    text: "We provide our pretrained model in the releases tab."
+license_rejected:              # 같은 자리를 노렸다가 계약상 거절한 후보
+  - pack: nomad_explore
+    code: "MIT — https://github.com/robodhruv/visualnav-transformer/blob/main/LICENSE"
+    weights: "Google Drive 1a9yWR2iooXFAqjQHetz263--4_2FFggg (gnm.pth · nomad.pth · vint.pth) — 라이선스 고지 없음 → 불명"
+measured:                      # 2026-11-30 · robot1 저장 장(464×400 어안) · 문맥 5 장 · step 마다 뼈대 1 회 + 해독기
+  gpu: {device: "RTX 4050 Laptop 6 GB", fp16_backbone: true, proc_ms_median: 30, proc_ms_p90: 42, torch_peak_alloc_mb: 797, load_s: 7.5}
+  cpu: {device: "x86 20 threads (WSL2)", proc_ms_median: 854, proc_ms_p90: 980, load_s: 6.0}
+  gpu_samples_run: {frames: 294, proc_ms_median: 33.5, proc_ms_p90: 50.5, torch_peak_alloc_mb: 797, torch_peak_reserved_mb: 904, load_s: 7.1,
+                    camera_cfg: {projection: equidistant, hfov_deg: 180, height_m: 0.30, pitch_deg: 10}}
+  max_rss_mb: 2400
+  parity: "HF 원격 코드(trust_remote_code)와 같은 입력에서 경로점 · arrive 로짓 차이 0.0 (fp32 CPU)"
+e2e_ext1:                      # 2026-11-30 · wf2-extfw 의 ds_resources/extensions.py (병합 전) 로 임시 DS_EXT_DIR 에서
+  install: "add → 가중치 sha256 확인(이미 있음) → venv --system-site-packages --without-pip · 0.9 s"
+  test: {ok: true, load_ms: 10333, step_ms: 589, n_waypoints: 5, n_image_path: 5}   # 첫 장 (cuDNN 예열 포함)
+  run: {redis: "6380/15", fps: 2, seconds: 25, nav_records: 37, errors: 0, restarts: 0, last_ms: 108}
+  caveat: "capability nav_suggest 가 아직 레지스트리 functions 에 없어 시험에서는 검사기 목록에 임시로 더했다 — 통합 때 레지스트리에 실어야 등록된다"

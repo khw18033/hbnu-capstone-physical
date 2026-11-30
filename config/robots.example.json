@@ -1,0 +1,378 @@
+{
+ "_comment": [
+  "로봇 정의 (robots/1) — config/robots.json 으로 복사해 쓴다 (robots.json 은 git 에 올리지 않는다).",
+  "capabilities: camera = nav_suggest(경로 권고)를 고를 수 있다 · locomotion = nav_drive(이동 실행)를 고를 수 있다.",
+  "armed: false 면 어댑터가 실물에 명령을 내보내지 않는다(abort 포함 — 보낸 명령이 없으니). 실물을 켜는 것은 사람이 config/robots.json 에서만 한다. 이 예시 파일만 있으면 읽기 전용이라 armed 가 true 여도 명령을 보내지 않는다(go1-sim 포함).",
+  "limits: 계획을 이 값으로 자른다 (어댑터도 한 번 더 자른다). max_duration_s 를 넘기면 abort.",
+  "세 로봇 모두 같은 adapter(mqtt_command)다 — 다른 것은 설정뿐. 규약은 _protocols 에 한 번 적고 adapter_args.protocol 로 부른다.",
+  "commands.move/turn 의 fields 값: dx dy dyaw speed distance (앞에 - 는 부호 뒤집기) 또는 숫자. dx 앞+ · dy 왼쪽+ · dyaw 반시계+.",
+  "ep-001 의 turn: 2026-12-01 관찰한 EP Capability(actions)에 turn 이 있어 회전을 허용한다(사용자 결정). 매개변수(deg · 시계 +)는 같은 mk2 규약의 go1-001 과 같다고 보고 넣었다 — 실물에서 첫 회전 때 방향을 확인할 것.",
+  "turn 이 없는 로봇은 회전을 계획 단계에서 거절한다('turn 미지원'). lateral/backward: false 도 같다.",
+  "broker 의 @robot1 · @ep-001 은 주소를 config/hosts.json(또는 PD_HOST_ROBOT1 · PD_HOST_EP_001)에서 찾는다.",
+  "가이드: docs/로봇_추가_가이드.md."
+ ],
+ "_protocols": {
+  "physical_mk2": {
+   "_comment": "피지컬팀 mk2 물리 명령 규약 (pi ~/hw/pi/schema/physical_command.proto, package physical). Go1 · EP · 시뮬 공통.",
+   "encoding": "protobuf",
+   "protobuf": {
+    "envelope": {
+     "command": 1,
+     "cancel_request": 2,
+     "acceptance": 3,
+     "status": 4,
+     "result": 5,
+     "cancel_response": 6,
+     "capability": 7
+    },
+    "messages": {
+     "command": {
+      "command_id": [
+       1,
+       "string"
+      ],
+      "target": [
+       2,
+       "string"
+      ],
+      "action": [
+       3,
+       "string"
+      ],
+      "parameters": [
+       4,
+       "map<string,double>"
+      ],
+      "deadline_unix_ms": [
+       5,
+       "int64"
+      ],
+      "traceparent": [
+       6,
+       "string"
+      ]
+     },
+     "cancel_request": {
+      "command_id": [
+       1,
+       "string"
+      ]
+     },
+     "acceptance": {
+      "command_id": [
+       1,
+       "string"
+      ],
+      "accepted": [
+       2,
+       "bool"
+      ],
+      "rejection": [
+       3,
+       "Failure"
+      ]
+     },
+     "status": {
+      "command_id": [
+       1,
+       "string"
+      ],
+      "state": [
+       2,
+       "string"
+      ],
+      "detail": [
+       3,
+       "string"
+      ]
+     },
+     "result": {
+      "command_id": [
+       1,
+       "string"
+      ],
+      "status": [
+       2,
+       "enum:TerminalStatus"
+      ],
+      "result": [
+       3,
+       "map<string,double>"
+      ],
+      "failure": [
+       4,
+       "Failure"
+      ]
+     },
+     "cancel_response": {
+      "command_id": [
+       1,
+       "string"
+      ],
+      "accepted": [
+       2,
+       "bool"
+      ]
+     },
+     "capability": {
+      "device_id": [
+       1,
+       "string"
+      ],
+      "actions": [
+       2,
+       "repeated string"
+      ]
+     },
+     "Failure": {
+      "code": [
+       1,
+       "string"
+      ],
+      "message": [
+       2,
+       "string"
+      ]
+     }
+    },
+    "enums": {
+     "TerminalStatus": {
+      "0": "UNSPECIFIED",
+      "1": "SUCCEEDED",
+      "2": "ABORTED",
+      "3": "CANCELED"
+     }
+    }
+   },
+   "roles": {
+    "command": {
+     "kind": "command",
+     "id": "command_id",
+     "name": "action",
+     "params": "parameters",
+     "deadline": "deadline_unix_ms"
+    },
+    "cancel": {
+     "kind": "cancel_request",
+     "id": "command_id"
+    },
+    "acceptance": {
+     "kind": "acceptance",
+     "id": "command_id",
+     "ok": "accepted",
+     "reason": "rejection"
+    },
+    "progress": {
+     "kind": "status",
+     "id": "command_id",
+     "detail": "detail"
+    },
+    "result": {
+     "kind": "result",
+     "id": "command_id",
+     "status": "status",
+     "success": [
+      "SUCCEEDED"
+     ],
+     "values": "result",
+     "reason": "failure"
+    },
+    "cancel_response": {
+     "kind": "cancel_response",
+     "id": "command_id"
+    },
+    "capability": {
+     "kind": "capability",
+     "actions": "actions"
+    }
+   },
+   "command_topic": "terminal/{robot_id}/downlink",
+   "ack_topic": "terminal/{robot_id}/uplink",
+   "status_topic": "{zone}/robot/{robot_id}/status",
+   "heartbeat_topic": "{zone}/robot/{robot_id}/heartbeat",
+   "state_topic": "{zone}/robot/{robot_id}/state",
+   "status_fields": {
+    "battery": "battery_pct",
+    "offline": [
+     "status",
+     "offline"
+    ],
+    "fault": [
+     "device_status",
+     "fault"
+    ]
+   },
+   "deadline_s": 5,
+   "qos": 1,
+   "speed": {
+    "min": 0.05,
+    "max": 0.3,
+    "default": 0.15
+   },
+   "commands": {
+    "abort": {
+     "name": "abort",
+     "fields": {}
+    },
+    "cancel": {}
+   }
+  }
+ },
+ "robot1": {
+  "name": {
+   "ko": "Go1 (pi7)",
+   "en": "Go1 (pi7)"
+  },
+  "source": "robot1",
+  "capabilities": [
+   "camera",
+   "locomotion"
+  ],
+  "adapter": "mqtt_command",
+  "adapter_args": {
+   "protocol": "physical_mk2",
+   "broker": "@robot1:1883",
+   "robot_id": "go1-001",
+   "zone": "zoneA",
+   "commands": {
+    "move": {
+     "name": "move_relative",
+     "fields": {
+      "dx_m": "dx",
+      "dy_m": "dy",
+      "v_mps": "speed"
+     },
+     "lateral": true,
+     "backward": true,
+     "min_axis_m": 0.05,
+     "max_axis_m": 10.0
+    },
+    "turn": {
+     "name": "turn",
+     "fields": {
+      "deg": "-dyaw"
+     },
+     "min_deg": 5,
+     "max_deg": 360,
+     "rate_dps": 10
+    }
+   }
+  },
+  "limits": {
+   "max_step_m": 0.5,
+   "max_turn_deg": 30,
+   "max_speed_mps": 0.15,
+   "max_duration_s": 8,
+   "heartbeat_timeout_s": 12.0
+  },
+  "armed": false
+ },
+ "ep-001": {
+  "name": {
+   "ko": "RoboMaster EP (pi1)",
+   "en": "RoboMaster EP (pi1)"
+  },
+  "source": "ep-001",
+  "capabilities": [
+   "camera",
+   "locomotion"
+  ],
+  "adapter": "mqtt_command",
+  "adapter_args": {
+   "protocol": "physical_mk2",
+   "broker": "@ep-001:1883",
+   "robot_id": "ep-001",
+   "zone": "zoneA",
+   "commands": {
+    "move": {
+     "name": "move_forward",
+     "fields": {
+      "distance_m": "dx",
+      "vx": "speed"
+     },
+     "lateral": false,
+     "backward": false,
+     "min_axis_m": 0.05,
+     "max_axis_m": 10.0
+    },
+    "turn": {
+     "name": "turn",
+     "fields": {
+      "deg": "-dyaw"
+     },
+     "min_deg": 5,
+     "max_deg": 360,
+     "rate_dps": 10
+    }
+   }
+  },
+  "limits": {
+   "max_step_m": 0.5,
+   "max_turn_deg": 30,
+   "max_speed_mps": 0.15,
+   "max_duration_s": 8,
+   "heartbeat_timeout_s": 12.0
+  },
+  "armed": false,
+  "camera": {
+   "_comment": "경로 권고를 명령으로 옮길 때의 가정값 — 보정 아님. hfov 는 특징점 매칭 실험의 DA3 초점 추정(fx≈969), 높이는 영상으로 어림 (2026-11-30)",
+   "image_size": [
+    1280,
+    720
+   ],
+   "hfov_deg": 67.0,
+   "height_m": 0.12,
+   "pitch_deg": 0.0
+  }
+ },
+ "go1-sim": {
+  "name": {
+   "ko": "Go1 시뮬레이터",
+   "en": "Go1 simulator"
+  },
+  "source": "robot1",
+  "capabilities": [
+   "camera",
+   "locomotion"
+  ],
+  "adapter": "mqtt_command",
+  "adapter_args": {
+   "protocol": "physical_mk2",
+   "broker": "@robot1:1883",
+   "robot_id": "go1-sim",
+   "zone": "zoneA",
+   "commands": {
+    "move": {
+     "name": "move_forward",
+     "fields": {
+      "distance_m": "dx",
+      "vx": "speed"
+     },
+     "lateral": false,
+     "backward": false,
+     "min_axis_m": 0.05,
+     "max_axis_m": 10.0
+    }
+   }
+  },
+  "limits": {
+   "max_step_m": 0.5,
+   "max_turn_deg": 45,
+   "max_speed_mps": 0.25,
+   "max_duration_s": 15
+  },
+  "armed": true
+ },
+ "pi11": {
+  "name": {
+   "ko": "모듈 카메라 pi11",
+   "en": "Camera module pi11"
+  },
+  "source": "pi11",
+  "capabilities": [
+   "camera"
+  ],
+  "adapter": null,
+  "armed": false
+ }
+}

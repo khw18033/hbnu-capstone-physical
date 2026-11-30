@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""리얼센스(D455) 컬러 스트림을 MJPEG 으로 낸다 — data_stream 이 로봇에서 받는 모양 그대로.
+"""리얼센스 컬러 스트림을 MJPEG 으로 낸다 — data_stream 이 로봇에서 받는 모양 그대로.
 
 왜 이 모양인가: `server_stream_multi_source.py` 의 `robot_video_loop` 가
 `GET /stream/<번호>` 의 multipart MJPEG 을 읽는다. 같은 모양으로 내면 **데이터

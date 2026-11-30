@@ -15,7 +15,7 @@ orchestration_stream  (schema "orch/1")  비전 처리 오케스트레이션 선
     code     이유 코드 (REASON_CODES, M11 에 더함) — 거절 · 실패 · 낮춤 · 대기에 붙는다. 읽는 쪽은 문구 대신 이것을 본다
              배치표의 refused · degraded · waiting 항목도 {item, code, reason} 이다
     ts       ISO 밀리초 +09:00     seq  이 프로세스에서 쓴 순번
-    desired_version · converged   (선택, 감독자 — Docker 계획 §5) 원하는 상태 버전 · 맞음 "1" | 안 맞음 "0". 없으면 칸이 없다
+    desired_version · converged   (선택, 감독자) 원하는 상태 버전 · 맞음 "1" | 안 맞음 "0". 없으면 칸이 없다
     function (선택) 기능 이름 — 읽는 쪽이 기능 단위로 묶어 본다. 없으면 칸이 없다
     stage    (선택) device | server — 그 기록이 기능의 어느 단계인가. 없으면 칸이 없다
     quality  (선택) full | server_only | device_only | fallback — 두 단계 쌍이 깨졌을 때 지금 어떤 품질로 도는가.
@@ -70,6 +70,11 @@ REASON_CODES = {
     "preempted": "우선순위가 높은 일에 자리를 내주려 뺌 (한도 면제로 들어온 일이 노드를 넘치게 했다)",
     "manual_unavailable": "수동 배치로 고른 노드가 지금 없거나 그 작업을 받을 수 없음",
     "manual_excluded": "수동 배치에서 올리지 않기로 고름",
+    # 기기 단계 배치 (2026-11-30, 자동자원배분_점검_261127 두 원인)
+    "no_executor": "실행체 없음 — 띄울 image · command 가 없거나 명령이 부르는 역할 슬롯이 비었다 (배치하지 않음)",
+    "device_stage_cap": "노드당 기기 단계 상한이 찼음 — 작은 노드(Pi 3 급)는 기본 1 개 (한도 max_device_stages)",
+    "no_robot_capability": "고른 소스 중 그 단계가 요구하는 로봇 능력(needs.robot — 예 locomotion)을 가진 대상이 없음",
+    "source_mismatch": "다른 소스의 카메라 노드 — 소스에 묶인 카메라 단계는 그 소스의 노드나 그 영상을 받는 서버에만 둔다",
     # 작업 그래프 (work/1, 2026-11-27) — 배치표 work_warnings 의 코드. 거절이 아니라 알림이다(둘 다 돌린다)
     "dup_kind": "같은 일을 다른 모델로 두 번 함 — 한 소스에서 같은 종류의 결과(depth · 검출 …)를 다른 모델 둘이 낸다. "
                 "하나로 맞추면 GPU 를 아낀다",

@@ -1,4 +1,4 @@
-"""웹 런처 (D7) 시험 — 임시 포트에 서버를 띄우고 가짜 Redis · 임시 state 로 API 를 부른다.
+"""웹 런처 시험 — 임시 포트에 서버를 띄우고 가짜 Redis · 임시 state 로 API 를 부른다.
 
 프로필 모양 시험의 기대값은 tools/launcher/launcher.ps1 Build-Profile 을 읽고 손으로 옮긴 것이다
 (Self-Test 시나리오: yoloe+targeted · person/door/chair + 직접 입력 traffic cone 300x300x700 orange ·

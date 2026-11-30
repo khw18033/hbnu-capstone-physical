@@ -1,0 +1,5 @@
+# twinlite_drivable 팩 전용 환경 — numpy · onnxruntime(CPU) · opencv 만 (torch 없음).
+# 셋 다 ds-device-runner 이미지에 같은 판으로 이미 있다 → 기기 이미지에는 더 깔 것이 없다(ext_image 가 비교한다).
+numpy==2.5.2
+onnxruntime==1.24.1
+opencv-python-headless==5.0.0.93

@@ -1,6 +1,6 @@
 """스캔 탐지 창구의 산출 — 각도마다 잡은 targeted 결과 한 장으로 판정 · 방위 · 거리를 낸다(2026-11-24).
 
-스캔탐지_창구_계획_261124.md §4. 서버(scan_desk.py)가 부르고 시험(test_scan_assess.py)이 부른다.
+서버(scan_desk.py)가 부르고 시험(test_scan_assess.py)이 부른다.
 **torch · cv2 · numpy 를 쓰지 않는다** — 서버가 가볍게 import 한다.
 
 입력은 Redis vision_stream:<소스>:targeted 의 result JSON 그대로(v2 모양: detections[].label · bbox · assess · dist ·

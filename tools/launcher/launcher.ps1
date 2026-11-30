@@ -1,7 +1,6 @@
 ﻿# 데이터 스트림 런처 — 소스 · 비전 모델 · 지정 클래스(대상 · 근거 · 거리) · 오버레이를 고르고 WSL 에서 띄운다.
 # 바탕화면 바로가기에서 실행: powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File launcher.ps1
 #
-# 2026-11-23 · 다시 짰다(탐지대상_런처_계획_261123.md). 이전 판은 launcher.ps1.bak_261123.
 #   * 탭 셋: 스트림 · 지정 클래스 · 오버레이. 지정 클래스 탭은 '지정 클래스 탐지' 모델을 골랐을 때만 켜진다.
 #   * 선택지는 vision/cue_catalog.py --json 이 준다(쓸 수 없는 근거는 아예 안 나온다). 실패하면 catalog_cache.json.
 #   * **런처는 실행 뒤에도 열려 있다.** 선택을 바꾸면 1초 뒤 바로 반영한다:
@@ -11,7 +10,7 @@
 #       슬라이스               → 슬라이스 창만
 #   * 창마다 tools/ds_run.sh 이름표를 단다. ✕ 로 닫으면 확인한 뒤 tools/ds_stop.sh 로 전부 끈다.
 #     런처가 비정상으로 죽어도 창은 남고, 다시 열면 tools/ds_status.sh 로 '실행 중' 을 이어받는다.
-#   * 화면에는 선택지만 둔다(괄호 설명 · 안내 문장 없음). 설명은 data_stream_가이드.md.
+#   * 화면에는 선택지만 둔다(괄호 설명 · 안내 문장 없음). 설명은 README.
 # 이전 판의 기록(2026-11-11 ~ 11-15): 360 슬라이스 · a2 · pi11~13 · drone2 소스, 비전 HF_HUB_OFFLINE=1,
 #   river 는 남은 GPU 메모리로 기기를 나눠 여러 창(프로세스 하나 실측 최대 ~3.0 GB).
 Add-Type -AssemblyName System.Windows.Forms
@@ -28,7 +27,7 @@ $Here         = $PSScriptRoot
 $SettingsFile = Join-Path $Here "settings.json"
 $ProfileFile  = Join-Path $Here "profile.json"
 $CatalogCache = Join-Path $Here "catalog_cache.json"
-#: 기기마다 다른 WSL 자리 (Docker 계획 D1, 2026-11-25) — 환경변수 DS_WSL_* > launcher.local.json > 기본값.
+#: 기기마다 다른 WSL 자리 — 환경변수 DS_WSL_* > launcher.local.json > 기본값.
 #:   launcher.local.json (이 폴더, 런처가 고쳐 쓰지 않는다. settings.json 은 마지막 선택을 통째로 다시 쓰므로 따로 둔다)
 #:   { "distro": "Ubuntu-26.04", "repoDir": "/home/<사용자>/data_stream", "profileWsl": "/mnt/c/Users/<사용자>/DataStreamLauncher/profile.json",
 #:     "pythonWsl": "./venv/bin/python" }
@@ -207,7 +206,7 @@ $Str = @{
     flg_pose      = @{ ko = "드론 위치 띠"; en = "Drone pose bar" }
     s_not_applied = @{ ko = "반영 안 됨"; en = "not applied" }
     w_server      = @{ ko = "서버"; en = "server" }
-    w_ondevice    = @{ ko = "온디바이스"; en = "on-device" }
+    w_robot       = @{ ko = "로봇"; en = "robot" }
     w_sensor      = @{ ko = "센서 노드"; en = "sensor node" }
     w_small       = @{ ko = "보조 노드"; en = "small node" }
     h_role2       = @{ ko = "역할"; en = "Role" }
@@ -371,7 +370,9 @@ $Str = @{
                       en = "Cores to leave for the device's own work (control, sensors)" }
     lg_used       = @{ ko = "쓰는 중"; en = "in use" }
     lg_none       = @{ ko = "올린 작업 없음"; en = "nothing placed" }
-    lg_over       = @{ ko = "넘침"; en = "over" }
+    lg_over       = @{ ko = "! 넘침"; en = "! over" }
+    lg_more       = @{ ko = "… 외 {0}"; en = "… +{0} more" }
+    w_over_mark   = @{ ko = "  ! 넘침"; en = "  ! over" }
     lg_auto       = @{ ko = "자동 예정"; en = "planned" }
     h_target_dev  = @{ ko = "기기"; en = "Devices" }
     n_cue_off     = @{ ko = "아래 근거 표에서 끈 근거입니다"; en = "Turned off in the evidence table below" }
@@ -557,15 +558,16 @@ function Node-Short($n) {
     if ($src) { return $src }
     return [string]$n.name
 }
+# 노드 역할 → 화면 이름 — 한 표. 배치 · 빌더(부품 70) · 기능 상세 · 배치 미리보기(부품 40)가 모두 이것을 쓴다 (2026-11-30)
+$NodeRoleKey = @{ gpu = "w_server"; robot = "w_robot"; sensor = "w_sensor"; small = "w_small" }
+function Role-Name($role) {
+    $k = $NodeRoleKey[[string]$role]
+    if ($k) { return (L $k) }
+    return [string]$role
+}
 function Node-Label($n) {
-    # 「ep-001 온디바이스 (pi1)」 처럼 — 사람은 노드 이름(pi1)보다 그 기기가 맡은 것(ep-001)으로 알아본다
-    $role = switch ([string]$n.role) {
-        "gpu"    { L "w_server" }
-        "robot"  { L "w_ondevice" }
-        "sensor" { L "w_sensor" }
-        "small"  { L "w_small" }
-        default  { [string]$n.role }
-    }
+    # 「ep-001 로봇 (pi1)」 처럼 — 사람은 노드 이름(pi1)보다 그 기기가 맡은 것(ep-001)으로 알아본다
+    $role = Role-Name $n.role
     $src = [string]$n.source
     if ($src -and $src -ne $n.name) { return "{0} {1} ({2})" -f $src, $role, $n.name }
     return "{0} ({1})" -f $role, $n.name
@@ -667,6 +669,15 @@ function Part-Hook($name, [object[]]$hookArgs = @()) {
     if ($f) { return (& $f @hookArgs) }
 }
 Part-Hook "SettingsLoad" @($saved)                     # settings.json 의 functionParams (부품 50_workgraph)
+function Theme-C($k, [int]$a = 255) {
+    # 색 토큰 (부품 05_theme 의 $script:Theme) — 본문이 직접 그리는 곳(배치 막대 · 범례)도 같은 값을 쓴다.
+    # $a < 255 면 같은 색을 옅게 (예: 자동 예정 = 파랑 옅게). 부품이 없을 때만 회색으로 버틴다
+    $c = $null
+    if ($null -ne $script:Theme) { $c = $script:Theme[$k] }
+    if (-not ($c -is [System.Drawing.Color])) { return [System.Drawing.SystemColors]::GrayText }
+    if ($a -lt 255 -and (Get-Command Theme-Mix -ErrorAction SilentlyContinue)) { return (Theme-Mix $k $a) }
+    return $c
+}
 
 # ---- 창
 $font = New-Object System.Drawing.Font("Malgun Gothic", 10)
@@ -712,9 +723,16 @@ $tFunc   = New-Tab (L "step_func")
 $tOver   = New-Tab (L "step_over")
 $tPlace  = New-Tab (L "step_place")
 $tStatus = $(if ($Str.ContainsKey("status_tab")) { New-Tab (L "status_tab") } else { $null })   # 실행 상태 (부품 20_status)
+$tBuild  = $(if ($Str.ContainsKey("bd_tab")) { New-Tab (L "bd_tab") } else { $null })           # 빌더 (부품 70_builder)
+$tExt    = $(if ($Str.ContainsKey("ext_tab")) { New-Tab (L "ext_tab") } else { $null })         # 확장 (부품 90_extensions)
+$tTasks  = $(if ($Str.ContainsKey("tasks_tab")) { New-Tab (L "tasks_tab") } else { $null })     # 작업 센터 (부품 80_tasks)
 $StepKeys = @("step_src", "step_func", "step_over", "step_place")
 Part-Hook "PreflightBanner" @($pfPanel)
 if ($tStatus) { Part-Hook "StatusPanel" @($tStatus) }        # 실행 상태 칸 (부품 20_status)
+if ($tStatus) { Part-Hook "NavPanel" @($tStatus) }           # 「경로 권고 화면」 단추 (부품 65_nav)
+if ($tTasks) { Part-Hook "TasksPanel" @($tTasks) }           # 작업 목록 · 로그 · 배지 (부품 80_tasks) — 확장이 Start-DsTask 를 쓰므로 먼저
+if ($tBuild) { Part-Hook "BuilderPanel" @($tBuild) }         # 소스 → 기능 → 노드 그래프 (부품 70_builder)
+if ($tExt) { Part-Hook "ExtPanel" @($tExt) }                 # 소스 · 모델 · 대상 추가 카드 (부품 90_extensions)
 
 function New-Group($parent, $text, $x, $y, $w, $h) {
     $g = New-Object System.Windows.Forms.GroupBox
@@ -911,6 +929,7 @@ function Show-Preview {
         return
     }
     Set-OverShot ([string]$r.overlay) ([string]$r.summary)
+    [void](Part-Hook "OverShown" @($r))                 # 배지를 「실제로 돌려 본 결과」로 (부품 45_overlay_fast)
     Show-Image ([string]$r.overlay) ([string]$r.summary)
 }
 function Show-Image($wslPath, $summary) {
@@ -1297,6 +1316,7 @@ $infoPanel.Anchor = "Top, Left, Right"
 $infoPanel.Visible = $false
 $detailBody.Controls.Add($infoPanel)
 $gDetail.Dock = "Fill"
+Part-Hook "FuncFrame" @($gDetail, $detailBody, $gVision)   # 상세 구획 막대 · 간단 보기 (부품 60_functions)
 
 $script:TargetChecks = @{}
 $script:PendingCheck = $null
@@ -1586,6 +1606,7 @@ function Layout-Target {
     $cueHead.Location = New-Object System.Drawing.Point(0, $y); $y += 24
     $cueTable.Location = New-Object System.Drawing.Point(0, $y); $y += $cueTable.Height
     $tgtSection.Height = $y + 8
+    [void](Part-Hook "TargetLayout")                      # 구획(대상 · 근거)에 맞게 다시 쌓는다 (부품 60_functions)
 }
 function On-CueCheck($cb) {
     if ($script:Building) { return }
@@ -1676,6 +1697,7 @@ $overCap.Location = New-Object System.Drawing.Point($overX, ($pageH - 26))
 $overCap.Size = New-Object System.Drawing.Size(($pageW - $overX - 6), 20)
 $overCap.Anchor = "Bottom, Left, Right"
 $tOver.Controls.Add($overCap)
+[void](Part-Hook "OverlayTab" @($tOver, $overPic, $overCap, $overPreview))   # 배지 · 빈 상태 · 「실제로 돌려 보기」 (부품 45_overlay_fast)
 # 라벨 · 깃발 글은 번역표에서 (키는 그대로 — 프로필에 들어가는 것은 키다)
 function Label-Items { return @(@("name", (L "lbl_name")), @("conf", (L "lbl_conf")), @("id", (L "lbl_id")),
                                 @("dist", (L "lbl_dist")), @("gps", (L "lbl_gps"))) }
@@ -1786,6 +1808,7 @@ function Label-Has($m, $tok) {
 }
 
 function Mark-Overlay($m, $k, $v) {
+    $script:OverLastModel = $m                           # 다시 그리기가 이 모델의 결과를 먼저 그린다 (부품 45_overlay_fast)
     if (-not $script:Overlay.ContainsKey($m)) { $script:Overlay[$m] = @{} }
     $script:Overlay[$m][$k] = $v
 }
@@ -1801,6 +1824,7 @@ function Set-OverShot($wslPath, $summary) {
 }
 function Run-OverShot {
     # 지금 고른 오버레이를 저장된 장 한 장에 그려 본다 (비교 없이, 한 장만 — 빨라야 하니)
+    if (Part-Hook "OverShot") { return }                 # 저장된 결과로 다시 그리기 — 모델 호출 없음 (부품 45_overlay_fast)
     if (-not $script:PreviewPath) { $overCap.Text = (L "n_over_pick"); return }
     if (-not (Test-Path (Wsl-Win "/tools/preview_apply.py"))) { return }
     Write-PreviewProfile
@@ -1817,7 +1841,8 @@ function Run-OverShot {
 }
 function Queue-OverShot {
     # 오버레이를 고칠 때마다 다시 그린다 — 연달아 누르면 마지막 것만 (한 번 그리는 데 몇 초 걸린다)
-    if ($script:Building -or $null -eq $script:OverShot -or -not $script:PreviewPath) { return }
+    if ($script:Building -or $null -eq $script:OverShot) { return }
+    if (-not $script:PreviewPath -and -not (Get-Command Hook-OverShot -ErrorAction SilentlyContinue)) { return }
     $script:OverShot.Stop()
     $script:OverShot.Start()
 }
@@ -1871,6 +1896,7 @@ function Build-Overlay {
         }
         $y += $h + 6
     }
+    [void](Part-Hook "OverlayBuilt" @($overPanel))      # 체크 상자를 한 격자에 (부품 45_overlay_fast)
     $overPanel.ResumeLayout()
     $script:Building = $false
 }
@@ -2054,7 +2080,7 @@ function Draw-Slots($panel, $slots, $y, $edit = $true) {
         $lab.AutoSize = $false
         $lab.AutoEllipsis = $true
         $lab.Size = New-Object System.Drawing.Size(142, 20)
-        $lab.ForeColor = [System.Drawing.SystemColors]::GrayText
+        $lab.ForeColor = (Theme-C "dim")
         $modelTip.SetToolTip($lab, [string]$sl.label)
         $items = @($sl.choices)
         if ($items.Count -gt 1 -and $edit) {
@@ -2159,7 +2185,7 @@ function Draw-CueRows($panel, $opt, $edit, $y) {
             $sl = $slots[$need]
             $tagW = 58
             $tag = Cell $panel ("[{0}]" -f $sl.short) $cols[2] ($y + 1) $tagW
-            $tag.ForeColor = [System.Drawing.SystemColors]::GrayText
+            $tag.ForeColor = (Theme-C "dim")
             $tip = (L "t_role_share") -f $sl.label, (@($sl.cues) -join ", ")
             $modelTip.SetToolTip($tag, $tip)
             $items = @($sl.choices)
@@ -2267,12 +2293,13 @@ function Build-Match {
             $line.Size = New-Object System.Drawing.Size(($x1 + $srcs.Count * $sw - 8), 2)
             $tg = New-Label $matchPanel ($(if ($script:MoreOpen) { "▼ " } else { "▶ " }) + ((L "b_more") -f $more.Count)) 4 ($y + 10)
             $tg.Cursor = [System.Windows.Forms.Cursors]::Hand
-            $tg.ForeColor = [System.Drawing.SystemColors]::HotTrack
+            $tg.ForeColor = (Theme-C "infoFg")
             $tg.Tag = @{ more = $true }
             $tg.Add_Click({ $script:MoreOpen = -not $script:MoreOpen; Build-Match })
             $y += 36
             if ($script:MoreOpen) { foreach ($fn in $more) { $y = Add-FnRow $fn $y $srcs $rowH $x0 $x1 $sw } }
         }
+        [void](Part-Hook "MatchBuilt" @($matchPanel, $x0, $x1))   # 간단 보기면 모델 칸을 접는다 (부품 60_functions)
     }
     $matchPanel.ResumeLayout()
     $script:Building = $false
@@ -2350,16 +2377,18 @@ function Add-FnRow($fn, $y, $srcs, $rowH, $x0, $x1, $sw) {
         $modelTip.SetToolTip($gb, (Fn-Why $fn))
         $matchPanel.Controls.Add($gb)
     }
+    [void](Part-Hook "FnRow" @($fn, $nm, $rowH))          # 상태 점 ● ◐ ○ (부품 60_functions)
+    [void](Part-Hook "FnRowNav" @($fn, $matchPanel, $srcs))   # 이동 실행은 이동 로봇 소스에만 (부품 65_nav)
     return ($y + $rowH + 6)
 }
 function Paint-FnName($nm) {
     # 고른 줄은 강조색, 못 쓰는 기능은 흐리게
     if ($nm.Tag.fn -eq $script:SelFn) {
-        $nm.BackColor = [System.Drawing.SystemColors]::Highlight
-        $nm.ForeColor = [System.Drawing.SystemColors]::HighlightText
+        $nm.BackColor = (Theme-C "infoBg")
+        $nm.ForeColor = (Theme-C "infoFg")
     } else {
         $nm.BackColor = [System.Drawing.Color]::Transparent
-        $nm.ForeColor = $(if (Fn-Usable $nm.Tag.fn) { [System.Drawing.SystemColors]::ControlText } else { [System.Drawing.SystemColors]::GrayText })
+        $nm.ForeColor = $(if (Fn-Usable $nm.Tag.fn) { (Theme-C "text") } else { (Theme-C "dim") })
     }
 }
 function Select-Fn($fn) {
@@ -2405,7 +2434,7 @@ function Fn-Stages($fn) {
     foreach ($u in @($script:FnUnits)) {
         if ($u.function -ne $fn) { continue }
         $where = @(@($u.roles) | ForEach-Object {
-            switch ([string]$_) { "gpu" { L "w_server" } "robot" { L "w_ondevice" } "sensor" { L "w_sensor" } "small" { L "w_small" } default { [string]$_ } }
+            Role-Name $_
         })
         $out += ("{0} — {1}" -f (Unit-Role $u), ($where -join ", "))
     }
@@ -2416,7 +2445,7 @@ function Info-Row($label, $text, $y) {
     if (-not $text) { return $y }
     $w = [Math]::Max(200, $infoPanel.ClientSize.Width - 158)
     $k = New-Label $infoPanel $label 4 $y
-    $k.ForeColor = [System.Drawing.SystemColors]::GrayText
+    $k.ForeColor = (Theme-C "dim")
     $h = Wrap-H $text $w
     $v = New-Label $infoPanel $text 150 $y
     $v.AutoSize = $false
@@ -2510,6 +2539,7 @@ function Build-Detail {
     $script:Building = $wasB
     if ($kind -eq "targeted") { Set-TargetNote; Layout-Target }
     [void](Part-Hook "DetailExtra" @($fn, $detailBody))   # 재식별 범위 · 추적 입력 · 함께 쓰는 작업 (부품 50_workgraph)
+    [void](Part-Hook "DetailSections" @($fn, $kind))      # 개요 · 대상 · 근거 · 모델·슬롯 · 배치 구획 (부품 60_functions)
 }
 function Get-Model($opt) {
     # 모델 받기 — tools/fetch_models.py 를 창 하나로 띄워 진행을 보인다 (끝나면 「모델 추가」를 다시 열어 확인)
@@ -2725,13 +2755,12 @@ function Limit-Args {
     return " --limit " + ($parts -join " ")
 }
 function Draw-Legend($s, $e) {
-    # 막대의 색이 무엇인지 — 회색(쓰는 중), 파랑(올린 작업), 빨강(넘침)
+    # 막대의 색이 무엇인지 — 회색(쓰는 중), 빨강(넘침), 파랑(올린 작업), 옅은 파랑(자동 예정).
+    # 폭을 넘으면 그린 데까지 + 「… 외 N」, 전체는 풍선말 (2026-11-30)
     $g = $e.Graphics
-    $x = 0
+    $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::ClearTypeGridFit
     $node = $s.Tag.node
     $all = @(Node-Funcs $node)
-    $mine = @($all | Where-Object { -not $_.auto } | ForEach-Object { $_.text })
-    $autos = @($all | Where-Object { $_.auto } | ForEach-Object { $_.text })
     $over = $false
     foreach ($kind in @("cpu", "mem")) {
         $b = $script:Bars[("{0}|{1}" -f $node, $kind)]
@@ -2739,25 +2768,55 @@ function Draw-Legend($s, $e) {
             if ((Node-Load $node $kind) -gt [double]$b.bar.Tag.room) { $over = $true }
         }
     }
-    # @(색, 글) 로 담으면 PowerShell 이 배열을 펴 버린다 — 객체로 담는다 (2026-11-26 실측: FillRectangle 형변환 오류)
-    $items = @([pscustomobject]@{ b = [System.Drawing.Brushes]::Silver; t = (L "lg_used") })
-    if ($mine.Count) { $items += [pscustomobject]@{ b = [System.Drawing.Brushes]::SteelBlue; t = ($mine -join ", ") } }
-    if ($autos.Count) {
-        $items += [pscustomobject]@{ b = [System.Drawing.Brushes]::LightSteelBlue; t = ($autos -join ", ") }
+    # 묶음(색 하나 · 글 여럿). 객체로 담는다 — @(색, 글) 로 담으면 PowerShell 이 배열을 펴 버린다 (2026-11-26 실측)
+    $groups = @([pscustomobject]@{ c = (Theme-C "dim" 90); t = @(L "lg_used") })
+    if ($over) { $groups += [pscustomobject]@{ c = (Theme-C "errFg"); t = @(L "lg_over") } }
+    $mine = @($all | Where-Object { -not $_.auto } | ForEach-Object { $_.text })
+    $autos = @($all | Where-Object { $_.auto } | ForEach-Object { $_.text })
+    if ($mine.Count) { $groups += [pscustomobject]@{ c = (Theme-C "infoFg"); t = $mine } }
+    if ($autos.Count) { $groups += [pscustomobject]@{ c = (Theme-C "infoFg" 110); t = $autos } }
+    if (-not $mine.Count -and -not $autos.Count) { $groups += [pscustomobject]@{ c = (Theme-C "infoFg"); t = @(L "lg_none") } }
+    $total = 0; foreach ($gr in $groups) { $total += @($gr.t).Count }
+    $full = @($groups | ForEach-Object { @($_.t) -join ", " }) -join "`n"
+    $W = $s.ClientSize.Width
+    $tb = New-Object System.Drawing.SolidBrush((Theme-C "text"))
+    $pen = New-Object System.Drawing.Pen((Theme-C "line"))
+    $x = 0; $drawn = 0; $cut = $false
+    foreach ($gr in $groups) {
+        $first = $true
+        foreach ($t in @($gr.t)) {
+            $txt = $(if ($first) { [string]$t } else { ", " + [string]$t })
+            $tw = [int]$g.MeasureString($txt, $s.Font).Width
+            $sw = $(if ($first) { 14 } else { 0 })
+            $left = $total - $drawn - 1
+            $reserve = $(if ($left -gt 0) { [int]$g.MeasureString(((L "lg_more") -f $left), $s.Font).Width + 8 } else { 0 })
+            if ($x + $sw + $tw + $reserve -gt $W) { $cut = $true; break }
+            if ($first) {
+                $fb = New-Object System.Drawing.SolidBrush($gr.c)
+                $g.FillRectangle($fb, $x, 5, 10, 10); $fb.Dispose()
+                $g.DrawRectangle($pen, $x, 5, 10, 10)
+                $x += 14
+            }
+            $g.DrawString($txt, $s.Font, $tb, $x, 2)
+            $x += $tw
+            $drawn++
+            $first = $false
+        }
+        if ($cut) { break }
+        $x += 8
     }
-    if (-not $mine.Count -and -not $autos.Count) {
-        $items += [pscustomobject]@{ b = [System.Drawing.Brushes]::SteelBlue; t = (L "lg_none") }
+    if ($cut) {
+        $more = (L "lg_more") -f ($total - $drawn)
+        $mb = New-Object System.Drawing.SolidBrush((Theme-C "dim"))
+        $g.DrawString($more, $s.Font, $mb, ($x + 4), 2); $mb.Dispose()
     }
-    if ($over) { $items += [pscustomobject]@{ b = [System.Drawing.Brushes]::IndianRed; t = (L "lg_over") } }
-    foreach ($it in $items) {
-        $g.FillRectangle($it.b, $x, 5, 10, 10)
-        $g.DrawRectangle([System.Drawing.Pens]::Gray, $x, 5, 10, 10)
-        $x += 14
-        $txt = [string]$it.t
-        $g.DrawString($txt, $s.Font, [System.Drawing.Brushes]::Black, $x, 2)
-        $x += [int]$g.MeasureString($txt, $s.Font).Width + 12
-        if ($x -gt $s.ClientSize.Width - 40) { break }
-    }
+    $tb.Dispose(); $pen.Dispose()
+    # 풍선말은 바뀔 때만 건다 (그릴 때마다 걸면 풍선말이 깜박인다)
+    $tipText = $(if ($cut) { $full } else { "" })
+    if ($s.Tag.tip -ne $tipText) { $s.Tag.tip = $tipText; $manualTip.SetToolTip($s, $tipText) }
+    $s.Tag.cut = $cut
+    $s.Tag.shown = $drawn
+    $s.Tag.total = $total
 }
 function Node-Load($name, $kind) {
     # 내가 이 노드에 붙인 작업들의 합 (수동으로 고른 것만 — 자동은 배치 계산기가 정한다)
@@ -2808,11 +2867,12 @@ function Draw-Bar($s, $e) {
     $uw = & $px $used
     $mw = & $px ([Math]::Min($mine, $room))
     $ow = & $px ([Math]::Max(0.0, $mine - $room))
-    $g.FillRectangle([System.Drawing.Brushes]::WhiteSmoke, 0, 0, $w, $h)
-    if ($uw -gt 0) { $g.FillRectangle([System.Drawing.Brushes]::Silver, 0, 0, $uw, $h) }
-    if ($mw -gt 0) { $g.FillRectangle([System.Drawing.Brushes]::SteelBlue, $uw, 0, $mw, $h) }
-    if ($ow -gt 0) { $g.FillRectangle([System.Drawing.Brushes]::IndianRed, ($uw + $mw), 0, $ow, $h) }
-    $g.DrawRectangle([System.Drawing.Pens]::Gray, 0, 0, ($w - 1), ($h - 1))
+    # 색은 범례(Draw-Legend)와 같은 토큰 — 회색 = 쓰는 중 · 파랑 = 올린 작업 · 빨강 = 넘침
+    foreach ($seg in @(@((Theme-C "track"), 0, $w), @((Theme-C "dim" 90), 0, $uw), @((Theme-C "infoFg"), $uw, $mw), @((Theme-C "errFg"), ($uw + $mw), $ow))) {
+        if ($seg[2] -le 0) { continue }
+        $br = New-Object System.Drawing.SolidBrush($seg[0]); $g.FillRectangle($br, $seg[1], 0, $seg[2], $h); $br.Dispose()
+    }
+    $pn = New-Object System.Drawing.Pen((Theme-C "line")); $g.DrawRectangle($pn, 0, 0, ($w - 1), ($h - 1)); $pn.Dispose()
 }
 function Update-Bars {
     if ($null -eq $script:Bars) { return }
@@ -2832,6 +2892,10 @@ function Update-Bars {
                 $e.text.Text = "{0} {1:n1} / {2:n1} {3}" -f (L "w_mem"),
                                (($n.alloc.mem_mb - $n.room.mem_mb) / 1024), ($n.alloc.mem_mb / 1024), (L "w_gb")
             }
+            # 넘침은 색(빨강 막대)만이 아니라 글로도 — 「! 넘침」
+            $isOver = ($kind -ne "gpu" -and $null -ne $e.bar -and $mine -gt [double]$e.bar.Tag.room)
+            if ($isOver) { $e.text.Text += (L "w_over_mark") }
+            $e.text.ForeColor = $(if ($isOver) { Theme-C "errFg" } else { Theme-C "text" })
             $e.bar.Invalidate()
         }
         $f = $script:Bars[("{0}|funcs" -f $n.name)]
@@ -2895,7 +2959,7 @@ function Build-Manual {
         $fn = New-Object System.Windows.Forms.Panel
         $fn.Location = New-Object System.Drawing.Point(28, $y)
         $fn.Size = New-Object System.Drawing.Size(540, 20)
-        $fn.Tag = @{ node = $n.name }
+        $fn.Tag = @{ node = $n.name; tip = ""; cut = $false }
         $fn.Add_Paint({ param($s, $e) Draw-Legend $s $e })
         $manualPanel.Controls.Add($fn)
         $script:Bars[("{0}|funcs" -f $n.name)] = @{ legend = $fn }
@@ -3757,7 +3821,8 @@ function Apply-Changes {
 # ---- 비전이 남긴 반영 결과(틀린 프로필이면 이유)를 상태 줄에
 # 오버레이 탭 그림을 다시 그리는 타이머 — 연달아 고치면 마지막 것만 그린다
 $script:OverShot = New-Object System.Windows.Forms.Timer
-$script:OverShot.Interval = 1200
+# 부품 45(Hook-OverShot)가 있으면 저장된 결과로 다시 그리기만 해 빨라 0.3초, 없으면 미리보기가 모델을 부르니 예전대로 1.2초
+$script:OverShot.Interval = $(if (Get-Command Hook-OverShot -CommandType Function -ErrorAction SilentlyContinue) { 300 } else { 1200 })
 $script:OverShot.Add_Tick({ $script:OverShot.Stop(); Run-OverShot })
 $poll = New-Object System.Windows.Forms.Timer
 $poll.Interval = 2000
@@ -4054,9 +4119,15 @@ function Self-Test {
     $r.pin_args_when_auto = Pin-Args                              # 수동을 끄면 자리를 넘기지 않는다
     $r.step_count = $tabs.TabPages.Count
     # 화면 밖으로 나간 컨트롤이 없나 (단계마다 묶음 · 패널이 탭 안에 들어가는지)
-    # 창을 띄우지 않으므로 ClientSize 는 아직 없다 — 탭 크기에서 테두리 · 탭 띠를 뺀 값으로 본다
+    # 창을 띄우지 않으면 TabControl 이 탭 안 크기를 고치지 않는다 — 시작 점검 배너가 탭을 줄여도 탭 안은 옛 크기라
+    # Anchor · Dock 한 칸이 밖으로 나간 것처럼 보였다 (2026-11-30 검토). 기본 창(1196x679, 안 1180x640)으로 잡고,
+    # 탭이 창을 띄울 때 하는 것처럼 탭 안 크기를 맞춘 뒤(Anchor · Dock 가 다시 자리를 잡는다) 잰다
+    $form.ClientSize = New-Object System.Drawing.Size(1180, 640)
     $innerW = $tabs.Width - 8
     $innerH = $tabs.Height - 28
+    foreach ($pg in $tabs.TabPages) { $pg.Size = New-Object System.Drawing.Size($innerW, $innerH); $pg.PerformLayout() }
+    $r.window = "{0}x{1}" -f $form.Width, $form.Height
+    $r.tab_inner = "{0}x{1}" -f $innerW, $innerH
     $over = @()
     foreach ($pg in $tabs.TabPages) {
         foreach ($c in $pg.Controls) {
@@ -4218,6 +4289,87 @@ if ($env:DS_LAUNCHER_PREVIEW) {
     } | ConvertTo-Json -Depth 5
     exit 0
 }
+# ---- 시나리오 실행 (통합 시험 · 매뉴얼 캡처, 2026-11-30): $env:DS_LAUNCHER_SCENARIO 에 JSON 파일을 주면
+# **창을 그대로 띄우고** 그 파일대로 소스 · 기능을 고른 뒤 「실행」을 누른다. 실행 중 shot_every_s 마다 탭을 그림으로 남기고,
+# stop_file 이 생기거나 max_minutes 가 지나면 끄고, 사용자 settings · profile 을 되돌린다. 사람이 쓰는 그대로의 경로다.
+#   {"sources": ["robot1","pi12"], "functions": [{"fn": "object_detect", "model": "yoloe", "sources": ["pi12"]}],
+#    "targets": ["person","chair"], "distance": true, "orchestrate": true, "shots_dir": "C:\\...", "shot_every_s": 30,
+#    "stop_file": "C:\\...\\stop", "max_minutes": 30, "tabs": [0,1,2,3,4,5,6,7],
+#    "steps": [{"name": "fn_targets", "tab": 1, "ps": "Select-Fn targeted_detect; FX-Go targets", "wait_ms": 800}]}
+#   steps — 매뉴얼 캡처용. 실행 뒤 steps_after_s(기본 40)초 기다렸다가 단계마다 탭 · ps · 그림 <name>.png
+function Scenario-Run($path) {
+    $sc = Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json
+    $keep = @{}
+    foreach ($f in @($SettingsFile, $ProfileFile)) { if (Test-Path $f) { $keep[$f] = [System.IO.File]::ReadAllBytes($f) } }
+    $form.Show()
+    [System.Windows.Forms.Application]::DoEvents()
+    $orchOn.Checked = ($sc.orchestrate -ne $false)
+    foreach ($n in $Sources) { if ($srcChecks[$n]) { $srcChecks[$n].Checked = (@($sc.sources) -contains $n) } }
+    $visOn.Checked = $true
+    foreach ($f in @($sc.functions)) { Pick-Function $f.fn $f.model @($f.sources) }
+    if ($sc.targets) { foreach ($n in (Target-Names)) { if ($script:TargetChecks[$n]) { $script:TargetChecks[$n].Checked = (@($sc.targets) -contains $n) } } }
+    if ($null -ne $sc.distance) { $distOn.Checked = [bool]$sc.distance }
+    [System.Windows.Forms.Application]::DoEvents()
+    Start-All
+    "started: " + ((Running-Names) -join ",")
+    $dir = [string]$sc.shots_dir
+    if ($dir) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $every = $(if ($sc.shot_every_s) { [int]$sc.shot_every_s } else { 30 })
+    $until = (Get-Date).AddMinutes($(if ($sc.max_minutes) { [double]$sc.max_minutes } else { 30 }))
+    $tabList = $(if ($sc.tabs) { @($sc.tabs) } else { 0..($tabs.TabPages.Count - 1) })
+    $next = (Get-Date).AddSeconds(20); $round = 0
+    if ($sc.steps -and $dir) {
+        # 매뉴얼 캡처 — 실행이 자리 잡을 때까지 기다린 뒤, 단계마다 탭을 고르고 ps 를 돌리고 그림 하나를 남긴다.
+        # 그동안 Building 을 켜 「실행 중 반영」이 돌지 않게 하고, 이 PC 의 화면 기억(FxNoSave)도 쓰지 않는다
+        $until0 = (Get-Date).AddSeconds($(if ($sc.steps_after_s) { [int]$sc.steps_after_s } else { 40 }))
+        while ((Get-Date) -lt $until0) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
+        $script:Building = $true; $script:FxNoSave = $true
+        foreach ($st in @($sc.steps)) {
+            try {
+                if ($null -ne $st.tab) { $tabs.SelectedIndex = [int]$st.tab; Update-Nav }
+                for ($k = 0; $k -lt 5; $k++) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
+                if ($st.ps) { Invoke-Expression ([string]$st.ps) }
+                $w = $(if ($st.wait_ms) { [int]$st.wait_ms } else { 800 })
+                for ($k = 0; $k -lt [Math]::Max(1, $w / 100); $k++) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
+                if ($st.name) {
+                    $bmp = New-Object System.Drawing.Bitmap $form.Width, $form.Height
+                    $form.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle 0, 0, $form.Width, $form.Height))
+                    $bmp.Save((Join-Path $dir ([string]$st.name + ".png")), [System.Drawing.Imaging.ImageFormat]::Png)
+                    $bmp.Dispose()
+                    "step: " + [string]$st.name
+                }
+            } catch { "step 실패: " + [string]$st.name + " — " + $_.Exception.Message }
+        }
+        $script:Building = $false; $script:FxNoSave = $false
+    }
+    while ((Get-Date) -lt $until -and -not ($sc.stop_file -and (Test-Path ([string]$sc.stop_file)))) {
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 100
+        if ($dir -and (Get-Date) -ge $next) {
+            $round++
+            $cur = $tabs.SelectedIndex
+            foreach ($i in $tabList) {
+                if ($i -ge $tabs.TabPages.Count) { continue }
+                $tabs.SelectedIndex = $i; Update-Nav
+                for ($k = 0; $k -lt 8; $k++) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 120 }
+                $bmp = New-Object System.Drawing.Bitmap $form.Width, $form.Height
+                $form.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle 0, 0, $form.Width, $form.Height))
+                $bmp.Save((Join-Path $dir ("r{0:D2}_tab{1}.png" -f $round, $i)), [System.Drawing.Imaging.ImageFormat]::Png)
+                $bmp.Dispose()
+            }
+            $tabs.SelectedIndex = $cur
+            "shots round ${round}: " + ((Running-Names) -join ",")
+            $next = (Get-Date).AddSeconds($every)
+        }
+    }
+    Stop-Windows (@(Vision-Names) + @("ds_slice", "ds_server"))
+    Start-Sleep -Seconds 2
+    "after stop: [" + ((Running-Names) -join ",") + "]"
+    foreach ($f in $keep.Keys) { [System.IO.File]::WriteAllBytes($f, $keep[$f]) }
+    "settings restored: " + ($keep.Keys.Count)
+    $form.Close()
+}
+if ($env:DS_LAUNCHER_SCENARIO) { Scenario-Run $env:DS_LAUNCHER_SCENARIO; exit 0 }
 if ($env:DS_LAUNCHER_SHOT) { Shot-Test $env:DS_LAUNCHER_SHOT; exit 0 }
 if ($env:DS_LAUNCHER_SELFTEST) { Self-Test; exit 0 }
 if ($env:DS_LAUNCHER_E2E) { E2E-Test; exit 0 }

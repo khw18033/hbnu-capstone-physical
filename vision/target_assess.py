@@ -2,7 +2,6 @@
 # -*- coding: utf-8 -*-
 """target_assess.py — 지정 클래스 탐지(targeted)의 **근거 계산과 판정** (2026-11-23).
 
-implements: 탐지대상_런처_계획_261123.md §3.0 · §3.1 · §3.4
 관련: cue_catalog.py (근거 정의 · 역할) · hazard_overlay.py (river 의 판정 — 이 파일은 그것을 바꾸지 않는다)
 
 river 판정(hazard_overlay.assess)은 위험물 두 클래스를 전제로 짜여 있다. 지정 클래스는 대상이

@@ -5,7 +5,7 @@
 # 빌드 (빌드 컨텍스트는 이 디렉터리만):
 #   docker build -t 127.0.0.1:5000/ds-vision-gpu-base:dev --target ds-vision-gpu-base docker/vision-gpu
 #
-# 원칙 (Docker_배포_계획 §3 · §6 · §9):
+# 원칙:
 # - 가중치는 넣지 않는다. models/ 는 실행 때 /ds/models 로 읽기 전용 마운트.
 # - devel 이미지를 쓰지 않는다. CUDA 사용자 공간 라이브러리(cudart · cublas · cudnn · cufft · curand …)는
 #   torch cu126 휠이 끌고 오는 nvidia-*-cu12 휠에 이미 들어 있으므로, 베이스는 가장 얇은 `base` 변형으로 둔다

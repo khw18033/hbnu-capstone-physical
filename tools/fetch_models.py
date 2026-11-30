@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""fetch_models.py — 고른 프로필에 필요한 가중치 · 외부 코드만 받고 해시로 검증한다 (2026-11-25, Docker 계획 D3).
+"""fetch_models.py — 고른 프로필에 필요한 가중치 · 외부 코드만 받고 해시로 검증한다.
 
-implements: Docker_배포_계획_261125.md §6 「가중치 받기」 · §7 D3
+가중치 받기 (설치 파일과 런처가 부른다)
 
   venv/bin/python tools/fetch_models.py --check --all                 지금 있는 것만 검증 (받지 않는다)
   venv/bin/python tools/fetch_models.py --models yoloe river          선택지(또는 모델 키)에 필요한 것을 받는다

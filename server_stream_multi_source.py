@@ -92,6 +92,10 @@ server_stream_multi_source.py — 로봇·드론·360 카메라 데이터 스트
   GET  /health        받은 개수 · 연결 상태 · 비전 모델별 결과 수/지연 (JSON)
   POST /scan/prepare · /scan/mark · /scan/finish · /scan/cancel  ·  GET /scan/status · /scan/result · /scan/frame
                       스캔 탐지 창구 (2026-11-24, scan_desk.py) — 각도마다 targeted 결과 한 장을 잡아 방위 · 거리를 낸다
+  GET  /nav/view · /nav/plan  ·  POST /nav/propose · /nav/approve · /nav/reject · /nav/abort
+                      이동 승인 흐름 (2026-11-30, ds_resources/nav.py) — 권고 경로(nav_stream:<소스>) 오버레이 ·
+                      사람이 DS_NAV_TOKEN 으로 승인해야 짧게 움직인다. 정지는 언제나. 로봇 정의 config/robots.json
+                      (docs/로봇_추가_가이드.md). CORS 머리를 붙이지 않고 Host 를 본다(웹 런처와 같은 규칙). --no-nav 로 끈다
 
 Redis Stream (최근 --maxlen 개만 유지, 기본 300)
   camera_stream:<소스>  image   = 받은 이미지 바이트 그대로
@@ -137,7 +141,7 @@ Redis Stream (최근 --maxlen 개만 유지, 기본 300)
       dtype    "<f2" (float16)   shape  "H,W"   unit  "m"   header  vision_stream 과 같은 요약
 
   읽는 예 (파이썬)
-      r = redis.Redis(port=6380)      # 다른 기기: redis.Redis(host="100.114.96.78", port=6380)
+      r = redis.Redis(port=6380)      # 다른 기기: redis.Redis(host="100.64.0.1", port=6380)
       eid, f = r.xrevrange("vision_stream:drone:yoloe", count=1)[0]          # 최신 결과
       res = json.loads(f[b"result"])                                          # 검출 목록 등
       h = json.loads(f[b"header"])
@@ -193,7 +197,7 @@ Redis Stream (최근 --maxlen 개만 유지, 기본 300)
   pip install av websocket-client opencv-python   (ep-001 영상 — H.264 웹소켓을 풀어 JPEG 로)
   Redis 5.0 이상 (Stream 기능). 기본으로 이 기기 127.0.0.1:6380 의 전용 Redis 에 넣는다 (--redis 로 바꿈).
   tailnet 의 다른 기기도 구독하려면 Redis 를 tailscale 주소에도 묶는다 (띄우는 명령은 vision/vision_infer.py 맨 위).
-    다른 기기에서: redis.Redis.from_url("redis://100.114.96.78:6380/0")   (100.114.96.78 = 이 PC tailscale 주소)
+    다른 기기에서: redis.Redis.from_url("redis://100.64.0.1:6380/0")   (100.64.0.1 = 이 PC tailscale 주소)
   Redis 나 paho-mqtt 가 없어도 멈추지 않는다. 저장은 계속하고 경고만 낸다.
 
 주소 설정: 기기 주소(테일넷 IP)는 코드에 두지 않는다. config/hosts.example.json 을 config/hosts.json 으로
@@ -1366,7 +1370,7 @@ class Server(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
-def make_handler(src, vision=None, desk=None):
+def make_handler(src, vision=None, desk=None, nav=None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "data-stream"
@@ -1391,6 +1395,8 @@ def make_handler(src, vision=None, desk=None):
         def do_GET(self):
             path, _, query = self.path.partition("?")
             path = path.rstrip("/") or "/"
+            if path.startswith("/nav/"):
+                return self._nav("GET", path, query, None)
             if path == "/stream":
                 return self._mjpeg()
             if path == "/vision":
@@ -1617,8 +1623,29 @@ def make_handler(src, vision=None, desk=None):
                 return self._send(code, out[0], out[1])
             return self._json(code, out)
 
+        def _nav(self, method, path, query, body):
+            """이동 승인 흐름 /nav/* (2026-11-30) — ds_resources/nav.py. 다른 주소의 웹페이지가 읽거나 보내지 못하게
+            CORS 머리를 붙이지 않는다(다른 경로와 다름). Host 검사 · 토큰은 nav.handle_http 가 본다."""
+            from ds_resources import nav as navmod
+            code, out = navmod.handle_http(nav, method, path, src.name, query, body, self.headers,
+                                           client=self.client_address[0])
+            data, ctype = (out if isinstance(out, tuple) else
+                           (json.dumps(out, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8"))
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Frame-Options", "DENY")
+            self.end_headers()
+            self.wfile.write(data)
+
         def do_OPTIONS(self):
             """CORS 사전 요청 — 가시화 웹(다른 주소)이 /control/roi 에 POST · DELETE 를 보낼 수 있게(2026-11-23)."""
+            if self.path.startswith("/nav/"):          # 이동 승인은 다른 주소에서 부르지 못한다 (2026-11-30)
+                self.send_response(403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
@@ -1639,6 +1666,9 @@ def make_handler(src, vision=None, desk=None):
         def do_POST(self):
             path = self.path.split("?", 1)[0].rstrip("/")
             length = self.headers.get("Content-Length")
+            if path == "/nav/abort" and (length is None or not length.strip().isdigit()):
+                self.close_connection = True           # 정지는 본문 없이도 받는다 (2026-11-30)
+                return self._nav("POST", path, self.path.partition("?")[2], b"")
             if length is None or not length.strip().isdigit():
                 self.close_connection = True
                 return self._json(411, {"status": "error", "detail": "Content-Length 필요"})
@@ -1652,6 +1682,8 @@ def make_handler(src, vision=None, desk=None):
                 return
             if path.startswith("/scan/"):
                 return self._scan("POST", path, "", body)
+            if path.startswith("/nav/"):
+                return self._nav("POST", path, self.path.partition("?")[2], body)
             if path == "/control/roi":
                 return self._roi("POST", body)
             if path == "/control/reid":
@@ -2240,6 +2272,8 @@ def main():
                     default=[x for x in os.environ.get("DS_NODE_SOURCES", "auto").split(",") if x],
                     help="자원 기록기에 붙일 노드 원천. 기본 auto = kubectl · kubeconfig 가 있으면 "
                          "orchestrator.k3s_source:K3sNodeSource, 없으면 없음 (DS_NODE_SOURCES 로 바꿈, none 이면 끔)")
+    ap.add_argument("--no-nav", action="store_true",
+                    help="이동 승인 흐름(/nav/* — 경로 오버레이 · 승인 · 정지, ds_resources/nav.py)을 끈다")
     ap.add_argument("--no-resource-record", action="store_true",
                     help="이 기기 자원 기록(ds_resources: 기본 자원 · 사용량 · 모델 조합 기억, node_resource_stream)을 끈다")
     ap.add_argument("--unpack", metavar="폴더", help="저장된 .frm 을 .jpg + .json 으로 풀고 끝낸다")
@@ -2289,11 +2323,20 @@ def main():
                                      log=log, node_sources=args.node_source)
         except Exception as e:  # noqa: BLE001 — 기록기 없이도 서버는 돈다
             log("자원 기록기를 못 띄움 (%s) — 받기 · 저장은 계속" % describe(e))
+    nav = None                                     # 이동 승인 흐름 (2026-11-30) — 로봇 정의 config/robots.json, 승인 토큰 DS_NAV_TOKEN
+    if not args.no_nav:
+        try:
+            from ds_resources.nav import NavController
+            nav_redis = (redis.Redis.from_url(args.redis, socket_connect_timeout=2, socket_timeout=5)
+                         if redis is not None else None)
+            nav = NavController(nav_redis, log=log)
+        except Exception as e:  # noqa: BLE001 — 없어도 받기 · 저장은 돈다
+            log("이동 승인 흐름을 못 띄움 (%s) — /nav/* 꺼짐" % describe(e))
     servers = []                                   # 포트부터 잡는다 — 못 잡으면 폴더를 만들기 전에 끝낸다
     for s in sources:
         try:
             Server.tcp_mss = args.tcp_mss
-            servers.append(Server((args.bind, s.port), make_handler(s, vision, desk)))
+            servers.append(Server((args.bind, s.port), make_handler(s, vision, desk, nav)))
         except OSError as e:
             for srv in servers:
                 srv.server_close()
@@ -2387,6 +2430,11 @@ def main():
                 print("  %-9s %6s  상태 없음 (이 기기에 브로커가 없다)" % ("", ""))
     print("  " + "-" * 70)
     print("  보기   http://<이 기기>:<포트>/  (원본 + 비전)  ·  /stream  ·  /vision?model=<모델>  ·  /frame  ·  /state  ·  /health")
+    if nav is not None:
+        book = nav.book()
+        print("  이동   /nav/view  (경로 오버레이 · 승인 · 정지) — 로봇 정의 %s · 승인 토큰 %s"
+              % (book["origin"] + (" (읽기 전용)" if book["readonly"] else ""),
+                 "있음" if os.environ.get("DS_NAV_TOKEN") else "없음 → 승인 불가"))
     print("Ctrl+C 로 끝냅니다. 10초마다 받은 양을 찍습니다.")
     print(bar, flush=True)
 
@@ -2404,6 +2452,8 @@ def main():
         pass
     STOP.set()
     print("\n끝내는 중…", flush=True)
+    if nav is not None:                            # 움직이는 중이면 멈추고 끝낸다
+        nav.shutdown()
     if recorder is not None:
         recorder.close()
     for cli in clients:

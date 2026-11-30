@@ -28,6 +28,17 @@ CPU 작업  둘로 갈린다 — eligible(하드 조건: 어기면 후보가 아
           requests = 선언값, limits = requests × LIMIT_FACTOR, PriorityClass 는 작업의 priority_class(기능 계약의
           criticality 로 고른 것) 또는 낮음.
           placement: measured 인 작업(cam360_slice)은 노드별 비교 측정이 있어야 옮긴다 — 없으면 data_stream 기기에.
+소스 맞춤  (2026-11-30, 자동자원배분_점검_261127 원인 2) 소스에 묶인 카메라 단계(소스마다 펼친 기기 단계)의 후보는
+          ① 그 소스의 카메라 노드(ds.source 라벨 — 스냅숏 source_nodes) ② 그 영상을 이미 받는 서버(전송 0)뿐이다.
+          다른 소스의 카메라 노드는 source_mismatch 로 뺀다. 같은 조건이면 ①에 SOURCE_NODE_BONUS — 서버 CPU 는
+          파이가 못 받을 때의 대안이다. 그래서 이 단계들은 「비교 측정 전 지름길(서버)」을 타지 않는다.
+기기 단계 상한 (2026-11-30 실측: Pi 3 에 기기 단계 둘 → 2.9 → 1.1~1.5 fps · 79℃ · throttled) — 작은 노드(small_node:
+          role small · caps.model Pi 3 급 · 레지스트리 bench.pi3.nodes)는 기기 단계를 SMALL_DEVICE_STAGES(1) 개만 받는다.
+          다른 노드는 상한 없음. 노드 한도 max_device_stages 가 이긴다. 넘으면 device_stage_cap (정책이라 면제 가능).
+실행체    (같은 날, 원인 1) 단계의 executor 가 none 이면(컨트롤러가 단다 — image · command 없음 · 슬롯 비움 · k3s 없음)
+          놓지 않고 no_executor 로 거절한다 — optional 이면 기능은 품질만 낮춘다. local 이면 data_stream 기기에만.
+요청량    기기 단계의 requests 는 컨트롤러가 슬롯에 고른 모델로 다시 센 값이다(functions.size_stage) — 배치표
+          cpu_units 에 그 근거 request_basis 가 그대로 실린다. small 노드의 메모리 헤드룸은 SMALL_MEM_HEADROOM.
           노드에 cpu_tasks: False 가 있으면(k3s 클러스터 객체 없음 — 컨트롤러가 check() caps 로 단다) 그 노드는 뺀다.
 한도 정책  **한도는 온디바이스 기기에만 건다** (placement/3, 2026-11-26). 한도 = 정책으로 비워 두는 몫이다 —
           CPU_HEADROOM · caps.cores_reserved · 로봇 미측정 몫 · 온도 가드 · 마감 · 대역폭 · 이 배치표 안의 누적.
@@ -37,7 +48,8 @@ CPU 작업  둘로 갈린다 — eligible(하드 조건: 어기면 후보가 아
             **반드시 그 기기에서 해야 하는 일**(pin: device · criticality safety)은 온디바이스에서도 한도를 면제한다 —
               옮길 자리가 없으니 거절은 「안 돈다」는 뜻뿐이다. 대신 우선순위로 정리한다(아래).
           면제로 든 일은 배치표에 limit_mode: none · reason「한도 면제: …」로 남는다 — 조용히 넘기지 않는다.
-우선순위   safety → mission → best_effort 순으로 놓는다(같은 중요도면 이름순 — 되풀이 가능하다). 한도 면제로
+우선순위   safety → mission → best_effort 순으로 놓는다. 같은 중요도면 **가벼운 것부터**(요청 CPU → 메모리, 2026-11-30),
+          그래도 같으면 이름순 — 되풀이 가능하다(light_key). 한도 면제로
           노드가 넘치면 preempt() 가 그 노드의 낮은 우선순위 일을 배치표에서 뺀다(코드 preempted) — k3s
           PriorityClass 가 실제로 쫓아내는 일을 배치표에도 적어 사람이 미리 본다.
 수동 배치  request["manual"] = {단위: 노드 | "none"} 이면 그 단위는 사람이 고른 노드에 둔다(한도 면제). 하드웨어
@@ -77,16 +89,37 @@ THERMAL_MAX_C = 75.0
 STICKY_BONUS = 0.25
 #: 온도 여유 가중 — 같은 조건이면 시원한 노드로. 아주 작게 둔다(여유 · 측정 ms 를 뒤집을 만큼은 아니다)
 THERMAL_WEIGHT = 0.1
+#: 소스의 카메라 노드 가점 (2026-11-30, 사용자 결정 「노트북 CPU 만으로는 다중 기기 주장이 어렵다」) — 같은 조건이면
+#: 기기 단계를 **그 소스의 파이**에 둔다. 서버(그 소스 영상을 이미 받는 data_stream 기기)는 파이가 못 받을 때의 대안이다.
+#: 여유 비율(0~1) + 온도 여유(≤0.1) 를 넘도록 1.0 — 다만 노드별 비교 측정이 1초 넘게 느리면 뒤집힌다(측정이 이긴다)
+SOURCE_NODE_BONUS = 1.0
+#: small 노드(Pi 3 · 905 MB 급)의 메모리 헤드룸 비율 (2026-11-30). 기본 CPU_HEADROOM(0.2)은 905 MB 에서 181 MB 로
+#: 작은 기기 모델 하나(134 MB × 1.5 = 201 MB)보다 크다 — 그런데 지금 쓰는 양(mem_now · 커널 · 카메라 서비스)은 이미
+#: 따로 뺀다. 헤드룸은 순간 튐 몫이라 비율이 아니라 그 크기가 문제다: 0.1(약 90 MB)이면 작은 모델은 들고 254 MB 급
+#: (× 1.5 = 381 MB)은 여전히 막는다. CPU 헤드룸 · 로봇 노드의 미측정 몫(제어 보호)은 그대로다
+SMALL_MEM_HEADROOM = 0.10
+#: 노드당 기기 단계 상한 (2026-11-30 실측) — Pi 3(pi12 · pi13)에 기기 단계 둘(1600 m + 1200 m)을 함께 올리자
+#: 2.9 → 1.1~1.5 fps, 79℃, throttled 0x50000. 작은 노드(small_node)는 기본 이만큼만 받는다. 다른 노드는 상한 없음(None).
+#: 노드 한도 max_device_stages 로 고친다(런처 · limits) — 사람이 건 값이 이긴다. 0 이면 기기 단계를 받지 않는다
+SMALL_DEVICE_STAGES = 1
+#: small 노드로 보는 기기 모델 — caps.model(ds.model 라벨, 예 "Raspberry Pi 3 Model B Rev 1.2")이 이것으로 시작하면.
+#: 레지스트리 근거(models.*.bench.pi3.nodes)는 컨트롤러가 노드에 device_class: "pi3" 로 단다
+SMALL_MODELS = ("Raspberry Pi 3", "Raspberry Pi 2", "Raspberry Pi Zero")
+SMALL_CLASSES = ("pi3",)
 #: CPU 작업이 어느 노드에도 못 놓였을 때 거절 코드로 낼 순서 — 앞의 것일수록 '기다리거나 고치면 놓인다'.
 #: 앞의 것(k3s 객체 · 대역폭 측정 · 온도 · 마감 · 혼잡)은 기다리거나 식으면 풀리고,
 #: 뒤의 것(센서 · 가속기 · arch)은 하드웨어가 바뀌어야 풀린다 — 사람에게 먼저 보여야 할 쪽이 앞이다
-CPU_SKIP_ORDER = ("no_cpu_capability", "unknown_bandwidth", "thermal_guard", "deadline_miss", "no_bandwidth",
-                  "bandwidth_unsupported", "no_sensor", "no_accel", "arch_mismatch", "no_node")
+CPU_SKIP_ORDER = ("no_cpu_capability", "unknown_bandwidth", "thermal_guard", "device_stage_cap", "deadline_miss",
+                  "no_bandwidth",
+                  "bandwidth_unsupported", "no_sensor", "no_accel", "arch_mismatch", "no_node", "source_mismatch",
+                  "no_executor")
 CPU_SKIP_TEXT = {"no_cpu_capability": "CPU 작업을 올릴 수 없는 k3s", "unknown_bandwidth": "대역폭 아직 모름",
                  "bandwidth_unsupported": "대역폭을 잴 수 없음", "no_bandwidth": "대역폭 부족",
-                 "thermal_guard": "뜨겁거나 throttle 중", "deadline_miss": "전송 + 처리가 마감을 넘음",
+                 "thermal_guard": "뜨겁거나 throttle 중", "device_stage_cap": "노드당 기기 단계 상한",
+                 "deadline_miss": "전송 + 처리가 마감을 넘음",
                  "no_sensor": "필요한 센서 없음", "no_accel": "필요한 가속기 없음",
-                 "arch_mismatch": "이미지 아키텍처 다름", "no_node": "CPU · 메모리 부족"}
+                 "arch_mismatch": "이미지 아키텍처 다름", "no_node": "CPU · 메모리 부족",
+                 "source_mismatch": "다른 소스의 카메라 노드", "no_executor": "실행체가 이 노드에서 못 돎"}
 #: 빠진 단계 → 지금 도는 품질 (streams.QUALITIES 의 값). 둘 다 놓이면 full, 거절이면 품질이 없다
 STAGE_QUALITY = {"device": "server_only", "server": "device_only"}
 #: 기다려도 안 풀리는 조건 — 하드웨어가 바뀌어야 한다. 「비교 측정 전 지름길」을 막는 것은 이것뿐이다
@@ -94,7 +127,7 @@ HARDWARE_CODES = ("no_sensor", "no_accel", "arch_mismatch")
 #: 한도 면제가 풀어 주는 조건 — 정책으로 비워 둔 몫 · 온도 가드 · 전송 추정. 하드웨어 조건(HARDWARE_CODES)과
 #: 역할 · 상태 · pin 은 면제 대상이 아니다(없는 센서는 면제로 생기지 않는다)
 WAIVABLE_CODES = ("no_node", "thermal_guard", "deadline_miss", "no_bandwidth", "unknown_bandwidth",
-                  "bandwidth_unsupported")
+                  "bandwidth_unsupported", "device_stage_cap")
 #: 한도를 거는 쪽 · 안 거는 쪽
 LIMIT_MODES = ("capped", "none")
 #: 중요도 → 놓는 순서 (작을수록 먼저). 안전이 먼저 자리를 잡고, 남은 자리를 임무 · 그 밖이 나눈다
@@ -131,6 +164,38 @@ def limit_mode(task, node, local_node, waive=False):
     if waive or (server_node(node, local_node) and not has_limit(node)):
         return "none"
     return "capped"
+
+
+def small_node(node):
+    """작은 기기(Pi 3 급)인가 — role small · caps.model 이 SMALL_MODELS 로 시작 · device_class 가 SMALL_CLASSES
+    (컨트롤러가 레지스트리 bench.pi3.nodes 를 보고 단다). 서버는 아니다"""
+    if node.get("role") == "gpu":
+        return False
+    model = str((node.get("caps") or {}).get("model") or "")
+    return (node.get("role") == "small" or any(model.startswith(m) for m in SMALL_MODELS)
+            or node.get("device_class") in SMALL_CLASSES)
+
+
+def device_stage_cap(node, local_node=None):
+    """그 노드가 받는 기기 단계 수 상한 — 한도 max_device_stages > small 이면 SMALL_DEVICE_STAGES > None(상한 없음).
+    서버(로컬)는 사람이 걸지 않았으면 상한이 없다"""
+    v = limit_of(node, "max_device_stages", None)
+    if v is not None:
+        return max(0, int(v))
+    if local_node is not None and server_node(node, local_node):
+        return None
+    return SMALL_DEVICE_STAGES if small_node(node) else None
+
+
+def light_key(task):
+    """놓는 순서 — 중요도 → **가벼운 것부터**(요청 CPU → 메모리) → 이름 (2026-11-30). 같은 입력이면 같은 순서다.
+    작은 노드가 무거운 단계 하나에 먼저 잡혀 가벼운 단계 여럿이 갈 곳을 잃지 않게"""
+    def n(k):
+        try:
+            return float(task.get(k) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    return task_rank(task), n("cpu_m"), n("mem_mb"), str(task.get("task") or task.get("unit") or "")
 
 
 def task_rank(task):
@@ -353,6 +418,7 @@ def limit_of(node, key, default):
       gpu_spare_mb                  GPU 에 남겨 둘 메모리
       gpu_budget                    GPU 처리량 예산 (Σ fps × p90 초, 예: 0.85). 없으면 서버는 예산 없이 목표 fps 그대로
       fps                           그 노드 소스의 fps 상한 (부르는 쪽이 target_fps 로 쓴다)
+      max_device_stages             그 노드가 받는 기기 단계 수 상한 (없으면 small 노드 1 · 그밖 없음, 2026-11-30)
 
     런처에서 노드마다 고친다. **서버도 걸 수 있다** — 기본이 「없음」일 뿐이다."""
     v = (node.get("limits") or {}).get(key)
@@ -382,7 +448,8 @@ def _cpu_room(n, waive=False):
     cores = limit_of(n, "cores_reserved", (n.get("caps") or {}).get("cores_reserved") if zero is None else 0.0)
     used_cpu += 0.0 if cores is None else float(cores) * 1000.0      # 모르면 0 — 모른다고 못 놓으면 퇴행이다
     hc = limit_of(n, "headroom_cpu", limit_of(n, "headroom", CPU_HEADROOM if zero is None else 0.0))
-    hm = limit_of(n, "headroom_mem", limit_of(n, "headroom", CPU_HEADROOM if zero is None else 0.0))
+    mem_default = SMALL_MEM_HEADROOM if n.get("role") == "small" else CPU_HEADROOM
+    hm = limit_of(n, "headroom_mem", limit_of(n, "headroom", mem_default if zero is None else 0.0))
     hc = max(0.0, min(0.9, float(hc)))
     hm = max(0.0, min(0.9, float(hm)))
     return alloc_cpu - used_cpu - alloc_cpu * hc, alloc_mem - used_mem - alloc_mem * hm
@@ -400,9 +467,27 @@ def _proc_ms(task, node_name):
     return float((task.get("measured") or {}).get(node_name, task.get("proc_ms") or 0) or 0)
 
 
+def source_nodes(nodes):
+    """소스 → 그 카메라가 달린 노드 (노드의 ds.source 라벨 · source 칸). 같은 소스가 둘이면 이름순 첫째"""
+    out = {}
+    for n in sorted(nodes or (), key=lambda n: n.get("name") or ""):
+        if n.get("source") and n.get("name") and n["source"] not in out:
+            out[n["source"]] = n["name"]
+    return out
+
+
+def _bound(task):
+    """소스에 묶인 카메라 단계인가 — 단계에 source 가 있고 카메라를 요구한다 (소스마다 펼친 기기 단계)"""
+    return bool(task.get("source")) and "camera" in (((task.get("needs") or {}).get("sensors")) or ())
+
+
 def _frames_local(task, node):
     """받을 장이 이미 그 노드에 있나 — 작업이 카메라를 요구하고 그 노드에 카메라가 있으면 그렇다.
-    센서 목록을 모르면(None) 단정하지 않는다(전송이 있다고 본다 — 보수적인 쪽)."""
+    센서 목록을 모르면(None) 단정하지 않는다(전송이 있다고 본다 — 보수적인 쪽).
+    **소스에 묶인 단계는 그 소스의 카메라 노드일 때만** 참이다 (2026-11-30 — 남의 카메라는 그 영상이 아니다).
+    서버(data_stream 기기)는 _net 이 따로 0 으로 본다 — 영상을 이미 받고 있다."""
+    if task.get("source"):
+        return _bound(task) and node.get("name") == task.get("source_node")
     need = set(((task.get("needs") or {}).get("sensors")) or ())
     have = (node.get("caps") or {}).get("sensors")
     return "camera" in need and have is not None and "camera" in have
@@ -458,15 +543,28 @@ def _hard(task, node, local_node, taken=None, waive=False):
         return no("no_node", "pin: device — 기기 안에서만 도는 단계다 (data_stream 기기는 후보가 아니다)")
     if pin == "server" and not local:
         return no("no_node", "pin: server — 서버(data_stream 기기)에서만 도는 단계다")
+    if task.get("executor") == "local" and not local:
+        return no("no_executor", "실행체가 data_stream 기기 명령(local_command)뿐 — 파이에 띄울 이미지가 없다")
+    if task.get("executor") == "extension" and not local:
+        return no("no_executor", "실행체가 외부 팩(extension) — 팩이 설치된 data_stream 기기에서만 돈다")
     caps = node.get("caps") or {}
     needs = task.get("needs") or {}
+    want = sorted(needs.get("sensors") or [])
+    if _bound(task):
+        # 소스 ↔ 카메라 노드 (2026-11-30). 후보는 그 소스의 카메라 노드와, 그 소스 영상을 이미 받는 서버뿐이다.
+        # 남의 카메라 노드에 두면 영상을 네트워크로 다시 받거나 엉뚱한 카메라를 읽는다(자점검 261127 원인 2)
+        home = task.get("source_node")
+        if local:
+            want = [s for s in want if s != "camera"]    # 서버는 그 소스 영상을 이미 받는다 (camera_stream) — 전송 0
+        elif name != home:
+            return no("source_mismatch", "소스 %s 의 카메라 노드가 아님 (%s)" % (
+                task["source"], ("그 카메라는 %s" % home) if home else "그 소스의 노드가 k3s 에 없음"))
     arch = needs.get("arch") or "any"
     if arch != "any":
         if caps.get("arch") is None:
             unknown.append("arch 모름")
         elif caps["arch"] != arch:
             return no("arch_mismatch", "arch %s 가 필요한데 노드는 %s" % (arch, caps["arch"]))
-    want = sorted(needs.get("sensors") or [])
     if want:
         have = caps.get("sensors")
         if have is None:                                 # 모름 — 센서를 안 올린 노드다
@@ -506,6 +604,15 @@ def _hard(task, node, local_node, taken=None, waive=False):
         bad = check("thermal_guard", temp > tmax, "온도 %.1f℃ > 한계 %.1f℃" % (temp, tmax))
         if bad:
             return bad
+    if task.get("stage") == "device":
+        cap = device_stage_cap(node, local_node)
+        led = (taken or {}).get(name) or ()
+        held_n = int(led[2]) if len(led) > 2 else 0        # 이 배치표 안에서 그 노드에 앞서 놓은 기기 단계 수
+        if cap is not None:
+            bad = check("device_stage_cap", held_n >= cap,
+                        "기기 단계 상한 %d 개 — 이미 %d 개" % (cap, held_n))
+            if bad:
+                return bad
     cpu, mem = _cpu_room(node, waive=(mode == "none"))
     held = (taken or {}).get(name) or (0.0, 0.0)
     cpu, mem = cpu - held[0], mem - held[1]
@@ -562,6 +669,8 @@ def score(task, node, taken=None, local_node=None, waive=False):
         out -= (task["measured"].get(node["name"], 1e9)) / 1000.0
     if task.get("state") == "sticky" and task.get("current_node") == node["name"]:
         out += STICKY_BONUS                              # 옮기면 상태를 잃으므로 같은 자리를 선호한다
+    if _bound(task) and task.get("source_node") == node["name"]:
+        out += SOURCE_NODE_BONUS                         # 그 소스의 파이를 서버보다 먼저 (서버 CPU 는 대안)
     temp = _temp(node)
     if temp is not None:                                 # 모르면 0 — 온도를 모르는 노드가 불리해지지 않게
         out += THERMAL_WEIGHT * (THERMAL_MAX_C - temp) / THERMAL_MAX_C
@@ -571,9 +680,13 @@ def score(task, node, taken=None, local_node=None, waive=False):
 def _place(out, task, node, local_node, h, net_ms=None, reason=None, by="auto"):
     """배치표에 한 줄 적고 그 노드의 누적 몫을 올린다 (자동 · 수동이 같은 곳을 지나게)"""
     taken = out.setdefault("_cpu_ledger", {})
-    t = taken.setdefault(node["name"], [0.0, 0.0])
+    t = taken.setdefault(node["name"], [0.0, 0.0, 0])
+    if len(t) < 3:
+        t.append(0)
     t[0] += task["cpu_m"]
     t[1] += task["mem_mb"]
+    if task.get("stage") == "device":
+        t[2] += 1                                        # 그 노드의 기기 단계 수 (device_stage_cap)
     rec = {"task": task["task"], "node": node["name"], "limit_mode": h["mode"], "placement_by": by,
            **_tags(task), **_resources(task, h["mode"])}
     if net_ms is not None:
@@ -583,6 +696,19 @@ def _place(out, task, node, local_node, h, net_ms=None, reason=None, by="auto"):
     if reason or h.get("waived"):
         rec["reason"] = reason or h["why"]
     rec["rank"] = task_rank(task)
+    # 칸 추가 (2026-11-30) — 빌더가 읽는다: 요청량의 근거 · 소스 · 그 소스 노드에 놓였나 · 실행체
+    if task.get("request_basis"):
+        rec["request_basis"] = task["request_basis"]
+    if task.get("source"):
+        rec["source"] = task["source"]
+        rec["source_node"] = task.get("source_node")
+        rec["on_source_node"] = node["name"] == task.get("source_node")
+    if task.get("executor"):
+        rec["executor"] = task["executor"]
+    if task.get("robot_targets"):                        # 대상 로봇 · 사람 승인 (2026-11-30, nav_drive)
+        rec["robot_targets"] = list(task["robot_targets"])
+    if task.get("approval") and task["approval"] != "none":
+        rec["approval"] = task["approval"]
     out["cpu_units"].append(rec)
     return rec
 
@@ -621,6 +747,19 @@ def place_cpu(task, nodes, out, local_node, manual=None):
     eligible(하드) 로 후보를 걸러 score(소프트) 가 가장 높은 노드에 둔다 — 조건과 점수가 섞이지 않게 갈라 두었다.
     manual 이 주어지면(수동 배치) 사람이 고른 노드로 간다 — place_manual."""
     name = task["task"]
+    if task.get("source") and "source_node" not in task:   # 스냅숏 대응을 못 받은 호출(다시 배치 등) — 노드 라벨에서
+        task = dict(task, source_node=source_nodes(nodes).get(task["source"]))
+    if task.get("executor") == "none":
+        out["refused"].append(reason_item("cpu:%s" % name, "no_executor",
+                                          task.get("executor_why") or "실행체 없음 — 띄울 image · command 가 없다",
+                                          **_tags(task)))
+        return
+    if task.get("robot_targets") is not None and not task["robot_targets"]:
+        want = ", ".join(((task.get("needs") or {}).get("robot")) or ())
+        out["refused"].append(reason_item("cpu:%s" % name, "no_robot_capability",
+                                          "고른 소스 중 로봇 능력 %s 을 가진 대상이 없음 — 레지스트리 robots 에서 그 능력을 "
+                                          "가진 로봇(예: 움직일 수 있는 로봇)을 고른다" % want, **_tags(task)))
+        return
     if manual:
         return place_manual(task, nodes, out, local_node, manual)
     # 비교 측정 전에는 옮기지 않는다 — 단 둘은 예외다.
@@ -628,7 +767,9 @@ def place_cpu(task, nodes, out, local_node, manual=None):
     #   (2) data_stream 기기가 **하드웨어 조건**(센서 · 가속기 · arch)을 어기면 이 지름길을 타지 않는다 —
     #       카메라를 요구하는 1차 거름을 카메라 없는 서버에 얹어 버리던 구멍이다. 보통 경로로 내려보내
     #       이유 코드(no_sensor 등)가 남게 한다. 자리·대역폭 부족은 예전처럼 지름길을 막지 않는다
-    if task.get("placement") == "measured" and not task.get("measured") and (task.get("pin") or "none") != "device":
+    #   (3) 소스에 묶인 카메라 단계는 지름길을 타지 않는다 — 그 소스의 파이가 먼저다(SOURCE_NODE_BONUS, 2026-11-30)
+    if (task.get("placement") == "measured" and not task.get("measured") and (task.get("pin") or "none") != "device"
+            and not _bound(task)):
         here = next((n for n in nodes if n["name"] == local_node), None)
         blocked = None
         if here is not None:
@@ -663,10 +804,14 @@ def place_cpu(task, nodes, out, local_node, manual=None):
                "bandwidth_unsupported": "대역폭을 잴 수 없는 설치 (테일넷 주소 없음 등)",
                "no_bandwidth": "대역폭 부족 (장당 전송이 장당 처리보다 김)",
                "thermal_guard": "노드가 뜨겁거나 throttle 중 — 식으면 다시 배치할 수 있음",
+               "device_stage_cap": "노드마다 기기 단계 상한이 찼음 (작은 노드는 기본 %d 개 — 한도 max_device_stages)"
+                                   % SMALL_DEVICE_STAGES,
                "deadline_miss": "전송 + 처리 시간이 작업 마감을 넘음",
                "no_sensor": "그 작업이 필요한 센서를 가진 노드가 없음",
                "no_accel": "그 작업이 필요한 가속기(GPU · NPU)를 가진 노드가 없음",
-               "arch_mismatch": "이미지 아키텍처가 맞는 노드가 없음 (arm64 · amd64)"}.get(
+               "arch_mismatch": "이미지 아키텍처가 맞는 노드가 없음 (arm64 · amd64)",
+               "source_mismatch": "그 소스의 카메라 노드도, 그 영상을 받는 서버도 받을 수 없음",
+               "no_executor": "그 실행체가 돌 수 있는 노드가 없음"}.get(
             code, "CPU · 메모리 · 네트워크 조건을 맞는 노드가 없음")
         # 노드마다 뺀 까닭은 eligible 이 낸 사람이 읽는 사유를 그대로 쓴다 (코드만으로는 pin · 센서 · 온도를 가릴 수 없다)
         detail = ", ".join("%s %s" % (k, why_node.get(k) or CPU_SKIP_TEXT.get(v, v)) for k, v in sorted(skipped.items()))
@@ -701,7 +846,8 @@ def stage_task(stage, measured=None):
     보도록 그대로 얹는다. current_node(지금 도는 노드)는 부르는 쪽이 단계에 달아 두면 sticky 보너스에 쓰인다."""
     task = functions.as_cpu_task(stage, measured=measured)
     for k in ("function", "stage", "pin", "needs", "deadline_ms", "egress_kb", "state", "criticality",
-              "priority_class", "current_node"):
+              "priority_class", "current_node", "source", "source_node", "request_basis", "executor", "executor_why",
+              "robot_targets", "approval"):
         if stage.get(k) is not None:
             task[k] = stage[k]
     return task
@@ -756,22 +902,27 @@ def preempt(out, nodes, local_node):
             if led:
                 led[0] -= victim["requests"]["cpu_m"]
                 led[1] -= victim["requests"]["mem_mb"]
+                if victim.get("stage") == "device" and len(led) > 2:
+                    led[2] -= 1
             out["refused"].append(reason_item(
                 "cpu:%s" % victim["task"], "preempted",
                 "%s 에서 우선순위가 높은 일에 자리를 내주고 빠짐 (쓸 수 있는 몫 %d m · %d MB)"
                 % (name, cpu_room, mem_room), **_tags(victim)))
 
 
-def place_stages(stages, nodes, out, local_node, measured=None, manual=None):
+def place_stages(stages, nodes, out, local_node, measured=None, manual=None, src_nodes=None):
     """기능 계약의 배치 단계들을 **우선순위순**(중요도 → 이름)으로 놓는다. 판정은 judge_functions 가 따로 한다.
 
     stages   functions.expand() 가 낸 배치 단계 사전들
     measured {단계 unit: {노드: ms}} 노드별 비교 측정 (placement: measured 인 단계가 쓴다)
-    manual   {단계 unit: 노드 | "none"} 수동 배치"""
+    manual   {단계 unit: 노드 | "none"} 수동 배치
+    src_nodes {소스: 노드} 소스 → 그 카메라 노드 (스냅숏 source_nodes). 없으면 노드의 source 칸에서"""
     manual = manual or {}
     measured = measured or {}
-    tasks = [stage_task(s, measured.get(s["unit"])) for s in stages]
-    for t in sorted(tasks, key=lambda t: (task_rank(t), t["task"])):
+    smap = source_nodes(nodes) if src_nodes is None else src_nodes
+    tasks = [stage_task(dict(s, source_node=smap.get(s["source"])) if s.get("source") else s,
+                        measured.get(s["unit"])) for s in stages]
+    for t in sorted(tasks, key=light_key):
         place_cpu(t, nodes, out, local_node, manual=manual.get(t["task"]))
 
 
@@ -836,10 +987,14 @@ def plan(request, snapshot, registry_hash, local_node):
         place_gpu(g, nodes, snapshot["costs"][key], out)
     manual = request.get("manual") or {}
     # 우선순위순(중요도 → 이름)으로 놓는다 — 안전이 먼저 자리를 잡고 남은 자리를 임무 · 그 밖이 나눈다
-    for t in sorted(request.get("cpu") or [], key=lambda t: (task_rank(t), t["task"])):
+    for t in sorted(request.get("cpu") or [], key=light_key):
         place_cpu(t, nodes, out, local_node, manual=manual.get(t["task"]))
     stages = request.get("functions") or []
-    place_stages(stages, nodes, out, local_node, snapshot.get("measured"), manual)
+    smap = snapshot.get("source_nodes")
+    smap = dict(source_nodes(nodes), **smap) if isinstance(smap, dict) else source_nodes(nodes)
+    if stages and any(s.get("source") for s in stages):
+        out["source_nodes"] = dict(sorted(smap.items()))     # 칸 추가 — 소스 → 그 카메라 노드 (빌더가 읽는다)
+    place_stages(stages, nodes, out, local_node, snapshot.get("measured"), manual, src_nodes=smap)
     preempt(out, nodes, local_node)                      # 옛 경로 · 기능 단계를 한 번에 본다
     if stages:
         judge_functions(stages, out)

@@ -49,6 +49,7 @@ def make(tmp_path, used=0.0, clock=None):
 
 
 # ---------------------------------------------------------------- 추정 · 필요량
+@pytest.mark.weights
 def test_estimate_counts_registry_dependencies():
     assert ge.estimate_mb(["yoloe"])[0] == 1300.0
     assert ge.estimate_mb(["river"])[0] == 2800.0

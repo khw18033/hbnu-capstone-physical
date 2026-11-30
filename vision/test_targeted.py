@@ -14,6 +14,8 @@ import pytest
 import cue_catalog as cc
 import target_assess as ta
 
+pytestmark = pytest.mark.weights            # 받은 가중치가 있어야 돈다 (없으면 건너뜀)
+
 CFG = {"models": {"targeted": {}}}
 
 

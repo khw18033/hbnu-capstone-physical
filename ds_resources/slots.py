@@ -299,6 +299,38 @@ def effective(reg, funcs, picks=None, names=None):
     return out
 
 
+def fill_device_slots(reg, funcs, selection, picks=None):
+    """기기 단계 명령이 채워 달라는 슬롯({slot.<역할>})이 비어 있으면 **가장 가벼운 선택지**로 채운다 (2026-11-30).
+
+    왜: 기기 탐지기 같은 슬롯은 기본값이 없어(optional) 고르지 않으면 명령을 못 채우고 파드가 실패했다.
+    가장 가벼운 것 = 레지스트리 models.<키>.mem_mb(없으면 bench.rss_mb.s)가 작은 것 → 선택지 순서. 메모리를 모르는
+    것은 뒤로 — 기기(파이)에서 들어갈지 알 수 있는 쪽을 먼저 고른다.
+    사람이 **일부러 비운** 슬롯(프로필에 None · [])은 채우지 않는다 — 그 단계는 실행체 없음으로 빠진다.
+    → (채운 선택 {기능: {단계: {역할: 값}}}, 저절로 고른 것 {기능: {device: {역할: 키}}})"""
+    table = parts(reg)
+    models = reg.get("models") or {}
+    out = {fn: {side: dict(roles) for side, roles in stages.items()} for fn, stages in (selection or {}).items()}
+    auto = {}
+    for fn, stages in out.items():
+        st = ((funcs.get(fn) or {}).get("stages") or {}).get("device")
+        if st is None or "device" not in stages:
+            continue
+        holes = fnc.slot_holes(st)
+        given = ((picks or {}).get(fn) or {}).get("device") or {}
+        for sl in st.get("slots") or []:
+            role = sl["role"]
+            if role not in holes or role in given or not fnc._empty(stages["device"].get(role)):
+                continue
+            ch = choices(sl, "device", st, table)
+            if not ch:
+                continue
+            mem = {k: fnc.model_footprint(models, k)[0] for k in ch}
+            best = min(ch, key=lambda k: (mem[k] is None, mem[k] or 0.0, ch.index(k)))
+            stages["device"][role] = [best] if sl.get("multi") else best
+            auto.setdefault(fn, {}).setdefault("device", {})[role] = best
+    return out, auto
+
+
 def _p90(p90, bucket):
     if isinstance(p90, dict):
         return p90.get(bucket)

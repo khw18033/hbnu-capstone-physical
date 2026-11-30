@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
 # ds-vision-gpu — 베이스(ds-vision-gpu-base: CUDA 12.6 · torch cu126 · onnxruntime-gpu · ultralytics) 위에
-# 이 저장소의 코드와 남은 파이썬 의존성을 얹는 얇은 층 (Docker 계획 §3 · D5).
+# 이 저장소의 코드와 남은 파이썬 의존성을 얹는 얇은 층.
 #
 # **파일을 둘로 나눈 까닭:** 베이스는 torch 를 받아 오래 걸리고 거의 바뀌지 않는다(컨텍스트도 docker/vision-gpu 하나면 된다).
 # 코드는 자주 바뀐다. 한 파일에 두면 코드를 한 줄 고칠 때마다 큰 레이어의 캐시 열쇠가 흔들린다.
@@ -12,7 +12,7 @@
 #      (--target ds-vision-gpu-k3s 로 orchestrator/ + kubectl 을 더 얹는다 — compose.k3s.yaml 이 쓴다)
 #   compose 는 두 번째만 한다. 베이스가 없으면 거기서 멈추고 1번을 하라고 말한다.
 #
-# 넣지 않는 것: 가중치(models/) · 외부 코드(external/) · 기기 주소. 실행 때 마운트한다(계획 §6).
+# 넣지 않는 것: 가중치(models/) · 외부 코드(external/) · 기기 주소. 실행 때 마운트한다.
 
 ARG BASE=ds-vision-gpu-base:dev
 
@@ -65,7 +65,7 @@ ENTRYPOINT ["/usr/local/bin/ds-entrypoint"]
 CMD ["python", "-m", "ds_resources.supervisor", "--role", "vision"]
 
 # ---------------------------------------------------------------- ds-vision-gpu-k3s
-# 위 + orchestrator/ + kubectl (계획 §3 — ds-orchestrator 이미지를 두지 않고 태그 변형으로 둔다)
+# 위 + orchestrator/ + kubectl
 FROM ds-vision-gpu AS ds-vision-gpu-k3s
 ARG TARGETARCH=amd64
 ARG KUBECTL_VERSION=v1.36.4

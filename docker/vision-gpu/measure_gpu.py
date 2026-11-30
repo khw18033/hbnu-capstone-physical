@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GPU 실측 — 호스트 venv 와 ds-vision-gpu 컨테이너에서 같은 스크립트로 잰다 (Docker 계획 D5).
+"""GPU 실측 — 호스트 venv 와 ds-vision-gpu 컨테이너에서 같은 스크립트로 잰다.
 
 재는 것 (단계마다 새 프로세스를 띄워 서로 섞이지 않게 한다):
   context  torch.cuda.init() + 작은 할당(1 MiB) 뒤 기기 사용량 증가 · torch 예약량, 그 뒤 matmul(cuBLAS 적재) 뒤 값

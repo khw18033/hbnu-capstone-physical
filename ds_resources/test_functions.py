@@ -34,6 +34,8 @@ TABLE = {
     "motion_forecast": ("cascade", "mission"),
     "local_avoidance": ("resident", "safety"),            # 경로 계획 ①
     "global_path_plan": ("server_only", "mission"),       # 경로 계획 ②
+    "nav_suggest": ("cascade", "best_effort"),            # 자율주행 ① 경로 권고 (2026-11-30, 외부 팩 Provider)
+    "nav_drive": ("server_only", "mission"),              # 자율주행 ② 이동 실행 — locomotion 로봇 · 사람 승인
     "multi_robot_assign": ("server_only", "mission"),
     "digital_twin": ("split", "best_effort"),
     "model_train": ("server_only", "best_effort"),
@@ -177,7 +179,7 @@ def test_bad_function_name():
 def test_registry_carries_the_whole_table():
     f = F.load()
     assert set(TABLE) <= set(f)
-    assert len([k for k, v in f.items() if not v["legacy"]]) == len(TABLE) == 27   # 표 23줄, 경로 계획만 둘, 도메인 전용 기능 둘, 물체 추적(object_track)
+    assert len([k for k, v in f.items() if not v["legacy"]]) == len(TABLE) == 29   # 표 23줄, 경로 계획만 둘, 도메인 전용 기능 둘, 물체 추적(object_track), 자율주행 둘
     for name, (pattern, crit) in TABLE.items():
         assert (f[name]["pattern"], f[name]["criticality"]) == (pattern, crit), name
         assert f[name]["note"] and f[name]["stages"], name
@@ -389,3 +391,64 @@ def test_functions_declare_which_models_they_can_use():
     assert f["targeted_detect"]["options"] == ["targeted"] and f["river_detect"]["options"] == ["river"]
     assert f["depth_estimate"]["options"] == ["unidepth", "moge2_aerial"]
     assert f["single_cam_track"]["options"] == []        # 트래커는 모델이 없다 (ultralytics 안에 있다)
+
+
+# ---------------------------------------------------------------- 기기 단계 실행체 · 요청량 (2026-11-30)
+def _dev(**kw):
+    st = {"function": "det", "stage": "device", "unit": "det.device@pi13", "source": "pi13",
+          "cpu_m": 1600, "mem_mb": 512, "image": "{registry}/ds-device-runner:abc",
+          "command": ["python", "/ds/vision/device_stage.py", "--model", "{slot.detector}", "--imgsz", "320"],
+          "local_command": None, "slots": [{"role": "detector", "multi": False}]}
+    st.update(kw)
+    return st
+
+
+def test_executor_tells_pod_local_and_none_apart():
+    assert F.executor(_dev(), {"detector": "yolo26n_seg_cpu"})[0] == "pod"
+    assert F.executor(_dev())[0] == "pod"                                    # 슬롯을 안 보면 image · command 만
+    kind, why = F.executor(_dev(), {"detector": None})                        # 명령이 부르는 슬롯이 비었다
+    assert kind == "none" and "detector" in why
+    kind, why = F.executor(_dev(image=None, command=None))                    # 계약만 (targeted_detect 기기 단계)
+    assert kind == "none" and "실행체 없음" in why
+    assert F.executor(_dev(image=None, command=None, local_command=["python", "x.py"]))[0] == "local"
+    assert F.slot_holes(_dev()) == ["detector"]
+
+
+def test_device_request_follows_the_model_picked_for_the_slot():
+    """요청량 = 고른 모델 mem_mb × MODEL_MEM_FACTOR. 근거(request_basis)가 함께 간다 — 계약의 고정값은 declared 로"""
+    models = {"m134": {"mem_mb": 134, "bench": {"rss_mb": {"s": 134, "m": 229}}},
+              "rss_only": {"bench": {"rss_mb": {"s": 100}}}, "fast": {"mem_mb": 90, "cpu_m": 700}}
+    out = F.size_stage(_dev(), {"detector": "m134"}, models)
+    assert out["mem_mb"] == 201 and out["cpu_m"] == 1600                     # cpu_m 은 모델 값이 없으면 계약값
+    rb = out["request_basis"]
+    assert rb["model"] == "m134" and rb["basis"] == "model" and rb["factor"] == F.MODEL_MEM_FACTOR == 1.5
+    assert rb["declared"] == {"cpu_m": 1600, "mem_mb": 512} and rb["mem_from"] == {"m134": "mem_mb"}
+    assert F.size_stage(_dev(), {"detector": "rss_only"}, models)["mem_mb"] == 150          # bench.rss_mb.s
+    big = _dev(command=["python", "x.py", "--model", "{slot.detector}", "--imgsz", "640"])
+    assert F.size_stage(big, {"detector": "m134"}, models)["mem_mb"] == 344                 # 640 → m 구간 229 × 1.5
+    fast = F.size_stage(_dev(), {"detector": "fast"}, models)
+    assert fast["cpu_m"] == 700 and fast["request_basis"]["cpu_from"] == "model"
+    # 모르는 모델 · 고르지 않음 → 계약 고정값 그대로 (근거에 까닭)
+    for picks in ({"detector": "nope"}, {"detector": None}, {}):
+        o = F.size_stage(_dev(), picks, models)
+        assert (o["mem_mb"], o["cpu_m"]) == (512, 1600) and o["request_basis"]["basis"] == "declared"
+    assert F.size_stage(dict(_dev(), stage="server"), {"detector": "m134"}, models)["mem_mb"] == 512   # 서버는 그대로
+    assert "request_basis" not in _dev()                                     # 원본은 건드리지 않는다
+
+
+def test_real_registry_device_models_fit_their_footprint():
+    """실제 레지스트리 — 기기 슬롯 모델의 메모리 근거가 있다 (자원표 Pi 3 판단에 쓰는 값)"""
+    reg = F._registry(None)
+    models = reg["models"]
+    # mem_mb 는 파이 실측 RSS (bench.pi5 · pi3, 2026-11-30 — orchestrator/cluster/bench_261130.json)
+    assert F.model_footprint(models, "yolo26n_seg_cpu") == (141.0, None, "mem_mb")
+    assert F.model_footprint(models, "da3_small_cpu")[0] == 284.0
+    assert F.model_footprint(models, "yolo26n_ncnn")[0] == 133.0
+    assert F.model_footprint(models, "yolo26n_seg_cpu", "m")[0] == 229.0
+    for k in ("yolo26n_ncnn", "yolo26n_seg_cpu", "yoloe26n_vocab_cpu", "da3_small_cpu"):
+        b = models[k]["bench"]
+        assert b["pi3"]["nodes"] == ["pi13", "pi12"] and b["pi5"]["node"] == "pi7", k
+        assert models[k]["mem_mb"] == round(max(b["pi3"]["rss_mb"], b["pi5"]["rss_mb"])), k
+    st = [s for s in F.expand(F.load(reg), ["object_detect"], sources=["pi13"])[0] if s["stage"] == "device"][0]
+    sized = F.size_stage(st, {"detector": "yolo26n_seg_cpu"}, models)["mem_mb"]
+    assert 211 <= sized <= 212                       # 141 × 1.5

@@ -1,4 +1,4 @@
-# vision-gpu — 비전(GPU) 전부 + core 가 쓰는 것까지 한 벌 (D2, 2026-11-25). 지금 data_stream venv 와 같은 묶음이다.
+# vision-gpu — 비전(GPU) 전부 + core 가 쓰는 것까지 한 벌. 지금 data_stream venv 와 같은 묶음이다.
 # Python 3.14 · torch 2.14+cu126. torch +cu126 은 아래 PyTorch 색인에서 받는다.
 #   설치:  pip install -r requirements/vision-gpu.txt      (requirements.txt 가 이것을 가리킨다)
 # core.txt 를 포함하지 않는 까닭: ultralytics 가 opencv-python 을 요구해 core 의 opencv-python-headless 와 같이 깔리면

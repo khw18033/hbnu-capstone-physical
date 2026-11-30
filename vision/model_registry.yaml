@@ -186,7 +186,7 @@ cpu_tasks:
 #: 기능 계약 (functions/1, 2026-11-25) — 「무엇을 · 어디에서 돌려야 하는가」를 기능마다 선언한다.
 #:
 #: 왜 더했나: cpu_tasks 에는 중요도 · 마감 · 고정 · 센서 요구를 적는 칸이 없어 「안전 제어는 로봇 안에서만,
-#: 1차 추론은 기기, 무거운 모델은 서버」(비전_오케스트레이션_의사결정_스케줄링_261125.md §10)를 코드로 적을 수
+#: 1차 추론은 기기, 무거운 모델은 서버」를 코드로 적을 수
 #: 없었다. 이 절이 그 계약이다. 읽는 쪽은 ds_resources/functions.py (load · expand · pairs · as_cpu_task).
 #: 배치 알고리즘(placement/1)은 아직 이 절을 쓰지 않는다 — 계약을 먼저 정하는 것이 목적이다.
 #: cpu_tasks 는 호환을 위해 그대로 두고, 그 작업들은 functions.py 가 단일 단계 기능으로도 읽는다(별칭).
@@ -222,6 +222,13 @@ cpu_tasks:
 #:     roles (둘 수 있는 노드 역할: gpu · robot · sensor · small) · placement (any | measured) ·
 #:     image · command · env (k3s 파드) · local_command (data_stream 기기에서 돌릴 때)
 #:   실행체가 아직 없으면 image: null · command: null 이고 note 에 「실행체 없음 — 계약만」이라고 적는다
+#:   extension    참이면 외부 팩(Provider)이 실행체를 제공한다 — image · command 를 적지 않는다(2026-11-30).
+#:                실행 명령 계약: python -m ds_resources.extensions run --function F --stage S [--source 소스]
+#:                --unit-id U --node N (ds_resources/functions.py EXTENSION_COMMAND). 팩 의존성은 팩 전용 환경에만.
+#:                지금은 팩이 data_stream 기기에만 설치되므로 data_stream 기기에만 놓인다 (executor extension)
+#:   approval     none(기본) | human — human 이면 보고 → 웹 화면 경로 오버레이 → 사람 승인 뒤에만 돈다(저절로 띄우지 않음)
+#:   needs.robot  대상 로봇이 가져야 할 능력 [locomotion | camera | flight | manipulator] — 아래 robots 절. 고른 소스 중
+#:                능력이 맞는 것만 대상이다(대상은 바꿀 수 있다). 없으면 no_robot_capability 로 거절
 #:   기기 단계 실행체 (2026-11-26) — 고른 작은 모델을 파이 CPU 로 돌리는 공용 이미지 ds-device-runner
 #:     (vision/device_stage.py · docker/device-runner). image 의 {registry} 는 파이가 당기는 사설 레지스트리
 #:     (DS_REGISTRY 또는 이 기기 테일넷 IP:5000), 태그는 빌드한 커밋의 git 짧은 해시다.
@@ -239,7 +246,8 @@ cpu_tasks:
 #:   safety       기기 단계가 있고 pin: device — 안전은 서버로 옮기지 않는다
 #:   배치 대상 패턴(device_only · cascade · split · server_only)의 단계는 cpu_m · mem_mb 를 적어야 한다
 #:
-#: 23줄 표에서 「경로 계획」만 둘로 쪼갰다(로컬 회피는 safety 상주, 전역 경로는 mission 서버) — 그래서 24개다
+#: 23줄 표에서 「경로 계획」만 둘로 쪼갰다(로컬 회피는 safety 상주, 전역 경로는 mission 서버) — 그래서 24개다.
+#: 자율주행 두 기능(nav_suggest 경로 권고 · nav_drive 이동 실행, 2026-11-30)은 외부 팩이 제공하는 확장 기능이다
 functions:
   motor_control:
     note: 로봇 모터 제어 — 로봇 안 systemd 상주, 모터 버스를 직접 쥔다. 실행체 없음 — 계약만
@@ -962,6 +970,58 @@ functions:
         image: null
         command: null
 
+  # 자율주행 — 두 기능으로 나눈다 (사용자 결정 2026-11-30). 외부 오픈소스 팩(Provider)이 실행체를 제공한다 —
+  # 허용형 라이선스(MIT · Apache-2.0 · BSD · ISC)만, 비상업(NC) · 불명 금지. 목적은 확장 구조의 범용성 입증이고 성능은 보장하지 않는다.
+  #   nav_suggest  경로 권고 — 카메라만 있으면 된다. 권고 경로를 그리기만 하고 로봇에 아무것도 보내지 않는다
+  #   nav_drive    이동 실행 — 이동 가능(locomotion) 로봇에만. 보고 → 웹 화면 경로 오버레이 → 사람 승인 → 짧은 이동
+  #                대상 로봇은 바꿀 수 있다 — 고른 소스 중 robots.<소스>.caps 에 locomotion 이 있는 것
+  nav_suggest:
+    note: 경로 권고 — 카메라 영상으로 갈 경로를 권고하고 그리기만 한다(로봇에 명령하지 않음). 외부 팩이 제공(Provider)
+    pattern: cascade
+    criticality: best_effort
+    trigger: on_request
+    produces: [nav_path]
+    stages:
+      device:
+        optional: true
+        needs: {sensors: [camera]}
+        deadline_ms: 1000
+        egress_kb: 1
+        fps: 2
+        proc_ms: 400
+        cpu_m: 800
+        mem_mb: 512
+        roles: [robot, sensor, small, gpu]
+        extension: true
+        note: 기기에서 가볍게 권고 (팩이 그 노드에 있을 때). 지금은 팩이 data_stream 기기에만 있어 그곳에 놓인다
+      server:
+        optional: true
+        egress_kb: 2
+        cpu_m: 1000
+        mem_mb: 2048
+        roles: [gpu]
+        extension: true
+        note: 서버에서 권고 — 기기 · 서버 어느 한쪽만 놓여도 기능은 산다(둘 다 optional)
+
+  nav_drive:
+    note: 이동 실행 — 권고 경로를 사람 승인 뒤 짧게 따라간다. 이동 가능(locomotion) 로봇에만. 외부 팩이 제공(Provider)
+    pattern: server_only
+    criticality: mission
+    trigger: on_request
+    consumes: [nav_path]
+    stages:
+      server:
+        pin: server
+        needs: {robot: [locomotion]}
+        approval: human
+        deadline_ms: 500
+        egress_kb: 0.5
+        cpu_m: 500
+        mem_mb: 512
+        roles: [gpu]
+        extension: true
+        note: 보고 → 웹 화면에 경로 오버레이 → 사람 승인 → 짧은 이동. 승인 전에는 움직이지 않는다. 로봇 쪽 안전(긴급정지 · 로컬 회피)이 거부권을 가진다
+
   multi_robot_assign:
     note: 다중 로봇 임무 배정 — 전체 최적화는 서버, 기기는 수락 · 실행만. 실행체 없음 — 계약만
     pattern: server_only
@@ -1080,6 +1140,24 @@ functions:
         command: null
         note: 분석 — ds_resources/memory.py 의 기억 · p95 가 그 자리다
 
+#: 로봇 능력 (2026-11-30) — 소스(로봇 · 기기) 이름 → 그 로봇이 할 수 있는 것. 단계의 needs.robot 이 이것을 본다.
+#: **로봇을 더할 때 여기에 한 줄 더한다** (가이드). 움직일 수 있는 로봇에만 locomotion 을 준다 — 이동 실행(nav_drive)은
+#: locomotion 이 있는 소스에만 놓인다.
+#:   caps   [camera | locomotion | flight | manipulator]  (ds_resources/functions.py ROBOT_CAPS — 새 능력은 거기에 먼저)
+#:   node   그 로봇을 맡은 k3s 노드 (orchestrator/cluster/nodes.json) · label 사람이 읽는 이름
+#: 첫 이동 시험 대상은 robot1(pi7 의 Go1) — 시뮬레이터에서 먼저, 실제 이동은 사람 승인 뒤에만.
+robots:
+  robot1:  {label: Go1 (go1-001), node: pi7, caps: [camera, locomotion]}
+  ep-001:  {label: RoboMaster EP, node: pi1, caps: [camera, locomotion]}
+  a2:      {label: Unitree A2, node: pi10, caps: [camera, locomotion]}
+  drone:   {label: 드론, caps: [camera, flight]}
+  drone2:  {label: 드론 x500-002, node: ds5, caps: [camera, flight]}
+  realsense: {label: RealSense, node: pi6, caps: [camera]}
+  pi11:    {label: 모듈 카메라 파이, caps: [camera]}
+  pi12:    {label: 모듈 카메라 파이 (Pi 3), node: pi12, caps: [camera]}
+  pi13:    {label: 모듈 카메라 파이 (Pi 3), node: pi13, caps: [camera]}
+  cam360:  {label: 360 카메라, caps: [camera]}
+
 #: targeted 밖 선택지(river 등)의 단서 유형 이름 (런처 설명용). targeted 단서는 위 label 을 쓴다
 cue_type_labels: {match: 기준 사진 유사도, material: 재질 규칙, structure: 구조 규칙, distance: 거리}
 
@@ -1094,7 +1172,7 @@ card_rows_en: {distance: distance, axes: axes, track: track}
 #:   files_key 사용 가능 판정에 쓰는 이름이 키와 다를 때 (vision_config models.targeted.files 와 같은 이름)
 #:   gpu_mb    더해지는 GPU 어림값 (MB)       device  gpu | cpu
 #:   packages  venv 에 있어야 하는 패키지 (requirements.txt 와 맞춘다)
-#:   source    받을 곳 — tools/fetch_models.py 가 읽는다 (가중치 받기, Docker 계획 D3). 항목 하나가 아래 중 하나:
+#:   source    받을 곳 — tools/fetch_models.py 가 읽는다 (가중치 받기). 항목 하나가 아래 중 하나:
 #:               {path, url, sha256}                  URL 의 파일 하나
 #:               {path, hf, rev, file, sha256}        HF 저장소(hf: 소유자/이름 · datasets/소유자/이름)의 파일 하나
 #:               {path, hf, rev, include, sha256}     HF 파일 여럿을 폴더로 — sha256 은 include 파일들의 manifest
@@ -1389,7 +1467,7 @@ models:
   # 오케스트레이터가 runs_on 의 cpu_x86 을 보고 정한다.
   yolo26n_seg_cpu:
     shown: YOLO26n-seg (CPU)
-    note: YOLO26n-seg ONNX(end2end, NMS 없음) — 기기 분할 · 탐지. COCO 80종. 320 이 기본, 640 은 imgsz 로. NCNN 판도 있다(backend ncnn — x86 에선 ONNX 가 빨랐다, 파이에선 비교 실측 필요)
+    note: YOLO26n-seg ONNX(end2end, NMS 없음) — 기기 분할 · 탐지. COCO 80종. 320 이 기본, 640 은 imgsz 로. NCNN 판도 있다(backend ncnn — x86 에선 ONNX 가 빨랐다, 파이에선 비교 실측 필요). 파이 실측(2026-11-30, bench.pi5 · pi3) — 파이 5 p90 80 ms(여력 약 14 fps) · 파이 3 p90 약 730 ms · 1.4 fps — 파이 3 에선 fps 1 계약(segmentation)까지만
     runner: yolo_seg_cpu:Yolo26nSegCpuRunner
     kind: segment
     provides: [detect, segment]
@@ -1398,9 +1476,12 @@ models:
     license: AGPL-3.0 (ultralytics)
     cpu_ms: {s: 13.6, m: 56.1}
     p90_ms: {s: 21.1, m: 80.7}
-    mem_mb: 134
-    bench: {basis: x86 4스레드 어림 (파이 실측 아님), rss_mb: {s: 134, m: 229}, x86_8t: {s: [26.8, 29.4], m: [90.8, 116.9]},
-            ncnn_4t: {s: [18.7, 22.0], m: [77.1, 101.5]}}
+    mem_mb: 141          # 파이 실측 RSS 최댓값 (bench.pi5 · pi3, 2026-11-30 — 1280x720 JPEG 디코드 포함). x86 어림은 134
+    bench: {basis: "cpu_ms · p90_ms · rss_mb = x86 4스레드 어림, pi5 · pi3 = 파이 실측(device_stage 파드 · 스레드 2 · fps 5 상한)", rss_mb: {s: 134, m: 229}, x86_8t: {s: [26.8, 29.4], m: [90.8, 116.9]},
+            ncnn_4t: {s: [18.7, 22.0], m: [77.1, 101.5]},
+            pi5: {node: pi7, imgsz: 320, fps: 4.99, p50_ms: 71.6, p90_ms: 79.6, rss_mb: 141.3, cpu_pct: 65.2, temp_c: 73.6, cap_fps: 13.97},
+            pi3: {nodes: [pi13, pi12], imgsz: 320, fps: 1.4, p50_ms: 680.4, p90_ms: 729.5, rss_mb: 139.4, cpu_pct: 146.9, temp_c: 68.8, cap_fps: 1.47},
+            pi_src: orchestrator/cluster/bench_261130.json}
     config: {model: "models/yolo26n-seg/yolo26n-seg_{imgsz}.onnx", imgsz: 320, conf: 0.25, threads: 4}
     files: [models/yolo26n-seg/yolo26n-seg_320.onnx, models/yolo26n-seg/yolo26n-seg_640.onnx]
     device: cpu
@@ -1413,7 +1494,7 @@ models:
     - {path: models/yolo26n-seg/yolo26n-seg_ncnn_640, manual: "tools/export_cpu_models.py yolo26n_seg --ncnn (선택)", optional: true, sha256: ea76f557bbead17075a5f837135b50db2aeeccea0fba58997a96c4cb0f7cbde9}
   yoloe26n_vocab_cpu:
     shown: YOLOE-26n 굳힌 어휘 (CPU)
-    note: YOLOE-26n-seg 에 어휘(기본 30 개 — models/yoloe-26n-seg/yoloe-26n-seg-vocab.txt)의 글 임베딩을 녹여 굳힌 ONNX — 기기에는 글 인코더가 없다. 새 어휘는 서버에서 tools/export_cpu_models.py yoloe26n_vocab --vocab … 로 다시 굳혀 내려보낸다. 속도는 YOLO26n-seg 와 같다
+    note: YOLOE-26n-seg 에 어휘(기본 30 개 — models/yoloe-26n-seg/yoloe-26n-seg-vocab.txt)의 글 임베딩을 녹여 굳힌 ONNX — 기기에는 글 인코더가 없다. 새 어휘는 서버에서 tools/export_cpu_models.py yoloe26n_vocab --vocab … 로 다시 굳혀 내려보낸다. 속도는 YOLO26n-seg 와 같다(x86). 파이 실측(2026-11-30) — 파이 5 p90 약 100 ms(13 초 부분값 — 75°C 로 멈춤) · 파이 3 p90 약 890 ms · 1.16 fps — 파이 3 에선 fps 1 계약(zeroshot_detect)까지만
     runner: yolo_seg_cpu:Yoloe26nVocabCpuRunner
     kind: segment
     provides: [detect, segment, open_vocab]
@@ -1422,8 +1503,11 @@ models:
     license: AGPL-3.0 (ultralytics)
     cpu_ms: {s: 13.6, m: 58.3}
     p90_ms: {s: 18.6, m: 102.1}
-    mem_mb: 135
-    bench: {basis: x86 4스레드 어림 (파이 실측 아님), rss_mb: {s: 135, m: 229}, x86_8t: {s: [27.8, 33.6], m: [101.4, 111.7]}}
+    mem_mb: 141          # 파이 실측 RSS 최댓값 (bench.pi5 · pi3, 2026-11-30 — 1280x720 JPEG 디코드 포함). x86 어림은 135
+    bench: {basis: "cpu_ms · p90_ms · rss_mb = x86 4스레드 어림, pi5 · pi3 = 파이 실측(device_stage 파드 · 스레드 2 · fps 5 상한)", rss_mb: {s: 135, m: 229}, x86_8t: {s: [27.8, 33.6], m: [101.4, 111.7]},
+            pi5: {node: pi7, imgsz: 320, fps: 5, p50_ms: 96.5, p90_ms: 99.8, rss_mb: 141.1, cpu_pct: 63.8, temp_c: 75.7, cap_fps: 10.36, partial: true},
+            pi3: {nodes: [pi13, pi12], imgsz: 320, fps: 1.16, p50_ms: 835.7, p90_ms: 894.3, rss_mb: 139.3, cpu_pct: 118.8, temp_c: 68.8, cap_fps: 1.2},
+            pi_src: orchestrator/cluster/bench_261130.json}
     config: {model: "models/yoloe-26n-seg/yoloe-26n-seg-vocab_{imgsz}.onnx", imgsz: 320, conf: 0.25, threads: 4}
     files: [models/yoloe-26n-seg/yoloe-26n-seg-vocab_320.onnx, models/yoloe-26n-seg/yoloe-26n-seg-vocab_640.onnx]
     device: cpu
@@ -1434,7 +1518,7 @@ models:
     - {path: models/yoloe-26n-seg/yoloe-26n-seg-vocab_640.onnx, manual: "tools/export_cpu_models.py yoloe26n_vocab", sha256: 4b970efe6facfb9db6ccfa5285c62b57cc4059996c4fd1f503b5d440e755a4c0}
   da3_small_cpu:
     shown: Depth Anything 3 Small (CPU · 상대)
-    note: DA3-Small ONNX fp32 — 상대 깊이(클수록 멂, 중앙값 1.0) + 내부 행렬 추정. 미터가 아니다(info.relative). 긴 변 308(14 배수)이 기본 — 기기 단계 마감 500 ms 는 파이에서 빠듯하다(어림 2~3 배) → 파이에선 input 252 를 먼저 재 본다
+    note: DA3-Small ONNX fp32 — 상대 깊이(클수록 멂, 중앙값 1.0) + 내부 행렬 추정. 미터가 아니다(info.relative). 긴 변 308(14 배수)이 기본 — 기기 단계 마감 500 ms 는 파이에서 빠듯하다(어림 2~3 배) → 파이에선 input 252 를 먼저 재 본다. **파이 3 에서는 계약을 못 맞춘다** — 실측(2026-11-30) p90 약 5.6 s · 0.18 fps(OOM 은 없음, RSS 277 MB) → depth_estimate(fps 2 · 마감 500 ms)를 파이 3 에 두지 말 것. 파이 5 는 2 프레임 참고값 p90 약 0.75 s(과열로 멈춤 — 다시 잴 것)
     runner: depth_anything_cpu:DepthAnything3SmallCpuRunner
     kind: depth
     provides: [depth_relative]
@@ -1443,8 +1527,11 @@ models:
     license: Apache-2.0
     cpu_ms: {s: 111.1, m: 399.6}
     p90_ms: {s: 122.2, m: 424.6}
-    mem_mb: 254
-    bench: {basis: "x86 4스레드 어림 (파이 실측 아님) — s 입력 308 · m 입력 518", rss_mb: {s: 254, m: 375}, x86_8t: {s: [205.9, 223.7], m: [647.9, 724.4]}}
+    mem_mb: 284          # 파이 실측 RSS 최댓값 (bench.pi5 · pi3, 2026-11-30 — 1280x720 JPEG 디코드 포함). x86 어림은 254
+    bench: {basis: "cpu_ms · p90_ms · rss_mb = x86 4스레드 어림 (s 입력 308 · m 입력 518), pi5 · pi3 = 파이 실측(device_stage 파드 · 스레드 2 · 입력 308)", rss_mb: {s: 254, m: 375}, x86_8t: {s: [205.9, 223.7], m: [647.9, 724.4]},
+            pi5: {node: pi7, imgsz: 308, fps: 1.4, p50_ms: 708.3, p90_ms: 746, rss_mb: 283.7, cpu_pct: 97.3, temp_c: 75.7, cap_fps: 1.41, partial: true},
+            pi3: {nodes: [pi13, pi12], imgsz: 308, fps: 0.18, p50_ms: 5506.8, p90_ms: 5570.6, rss_mb: 276.5, cpu_pct: 118.1, temp_c: 69.3, cap_fps: 0.18},
+            pi_src: orchestrator/cluster/bench_261130.json}
     config: {input: 308, threads: 4}
     files: [models/depth-anything-v3-small-onnx/onnx/model.onnx, models/depth-anything-v3-small-onnx/onnx/model.onnx_data]
     device: cpu
@@ -1560,8 +1647,9 @@ models:
     note: >-
       YOLO26n (COCO 80종) 기기 단 검출 — 라즈베리파이 5 CPU 용 NCNN (기본 yolo26n_ncnn_320, 정확도가 필요하면 _640).
       ONNX end2end(NMS 없음) 도 같이 둔다(onnxruntime 만 있는 곳). 실행기는 혼자 도는 파일(ncnn · numpy · opencv, torch 없음).
-      p90_ms 는 **대리 측정**이다 — x86 i7-13700H 의 P코어 4개(taskset 0,2,4,6 · 4스레드), 320 NCNN. 파이 5(A76 4코어)는 더 느리다
-      (기기에서 `python3 yolo26n_ncnn.py --model … --images …` 로 다시 잴 것). 같은 대리 조건에서 640 NCNN p90 130–230 ms,
+      p90_ms 는 **대리 측정**이다 — x86 i7-13700H 의 P코어 4개(taskset 0,2,4,6 · 4스레드), 320 NCNN. 파이 실측은 bench.pi5 · pi3
+      (2026-11-30, device_stage 파드 · 스레드 2 · 1280x720 JPEG 디코드 포함): 파이 5 p90 37 ms(fps 5 상한에서 CPU 29%, 여력 약 29 fps),
+      파이 3 p90 약 350 ms · 2.9 fps — 파이 3 에서 object_detect 계약(fps 2)을 넘기는 유일한 모델. 같은 대리 조건에서 640 NCNN p90 130–230 ms,
       ONNX 320 · 640 p90 27–54 · 74–135 ms. int8 ONNX(정적 QDQ)는 x86 에서 빠르지 않고(320 p50 22 vs 22 ms) torch 와 일치도가
       떨어져(F1 0.56) 두지 않았다. 내보내기 —
       `YOLO_AUTOINSTALL=False python vision/runners/yolo26n_ncnn.py --export models/yolo26n.pt --sizes 320 640 --out models/yolo26n_ncnn`
@@ -1577,6 +1665,11 @@ models:
     config: {model: models/yolo26n_ncnn/yolo26n_ncnn_320, threads: 4, conf: 0.25}       # 실행기 기본값 (load_runner 가 넘긴다)
     license: AGPL-3.0 (Ultralytics)
     p90_ms: {s: 50, m: 55, l: 50, xl: 45}
+    mem_mb: 133          # 파이 실측 RSS 최댓값 (bench.pi5 · pi3, 2026-11-30)
+    bench: {basis: "p90_ms = x86 대리 측정, pi5 · pi3 = 파이 실측(device_stage 파드 · 스레드 2 · fps 5 상한)",
+            pi5: {node: pi7, imgsz: 320, fps: 5, p50_ms: 34, p90_ms: 36.9, rss_mb: 118.3, cpu_pct: 29.3, temp_c: 64.2, cap_fps: 29.41},
+            pi3: {nodes: [pi13, pi12], imgsz: 320, fps: 2.93, p50_ms: 313, p90_ms: 353.2, rss_mb: 132.8, cpu_pct: 151.7, temp_c: 65.5, cap_fps: 3.19},
+            pi_src: orchestrator/cluster/bench_261130.json}
     source:
     - {path: models/yolo26n.pt, url: https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt, sha256: 9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef}
     - {path: models/yolo26n_ncnn/yolo26n_ncnn_320/model.ncnn.param, manual: "yolo26n.pt 에서 내보낸다 (note 의 --export 명령)", sha256: 906bfc2faab37ce4f351cd31dd3247e74e1c4c48b65fc2f133bdd477e52a9159}

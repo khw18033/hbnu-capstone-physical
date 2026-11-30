@@ -1,5 +1,5 @@
 #!/bin/sh
-# ds-core · ds-vision-* 컨테이너의 첫 화면 (Docker 계획 §3 · D4)
+# ds-core · ds-vision-* 컨테이너의 첫 화면
 #
 # 처음 띄우는 사람이 제일 먼저 묻는 것은 「내 환경에서 이게 돌아갑니까」다. 그 답을 찾아다니게 두지 않고
 # 컨테이너가 뜰 때 preflight 한 장(ds_resources.cli preflight)을 로그에 그대로 찍는다 —

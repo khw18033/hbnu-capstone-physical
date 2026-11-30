@@ -613,3 +613,127 @@ def test_server_stage_and_unknown_unit_carry_nothing_extra(tmp_path):
     k = dev_setup(tmp_path)
     assert k.stage_launch("det.server") == {}                           # 서버 단계는 image 가 없다
     assert k.stage_launch("no.such@x") == {}
+
+
+# ---------------------------------------------------------------- 자동자원배분_점검_261127 재현 (2026-11-30)
+class AuditNodes(Nodes):
+    """점검 때의 k3s — pi7(robot1 카메라, 센서 모름)만 Ready, pi12 는 k3s 노드가 아니다"""
+
+    def __init__(self, with_pi12=False):
+        super().__init__()
+        self.n = {"pi7": dict(name="pi7", role="robot", ready=True, source="robot1", cpu_alloc_m=4000,
+                              mem_alloc_mb=8062, cpu_now_m=30, mem_now_mb=614, caps={"arch": "arm64"},
+                              service={"cpu_p95_m": 0, "mem_p95_mb": 0, "active_measured": True}, net={})}
+        if with_pi12:
+            self.n["pi12"] = dict(name="pi12", role="small", ready=True, source="pi12", cpu_alloc_m=4000,
+                                  mem_alloc_mb=905, cpu_now_m=400, mem_now_mb=400, net={},
+                                  caps={"arch": "arm64", "sensors": ["camera"], "accel": "none"})
+
+
+AUDIT_FUNCS = {"functions": {
+    # targeted_detect 기기 단계 그대로 — image · command null, optional (점검 원인 1)
+    "tgt": {"pattern": "cascade", "criticality": "mission", "trigger": "on_request", "note": "지정 물체 탐지",
+            "stages": {"device": {"optional": True, "needs": {"sensors": ["camera"]}, "cpu_m": 1200, "mem_mb": 512,
+                                  "roles": ["robot", "sensor", "small", "gpu"], "placement": "measured",
+                                  "image": None, "command": None, "note": "실행체 없음 — 계약만"},
+                       "server": {"cpu_m": 500, "mem_mb": 3072, "roles": ["gpu"]}}},
+    # object_detect 기기 단계 그대로 — ds-device-runner, 슬롯 detector 는 기본값이 없다 (점검 원인 2 · 요청량)
+    "det": {"pattern": "cascade", "criticality": "mission", "trigger": "on_activity", "note": "객체 탐지",
+            "stages": {"device": {"optional": True, "needs": {"sensors": ["camera"]}, "cpu_m": 1600, "mem_mb": 512,
+                                  "fps": 2, "frame_kb": 120, "egress_kb": 0.05, "proc_ms": 400,
+                                  "roles": ["robot", "sensor", "small", "gpu"], "placement": "measured",
+                                  "image": "{registry}/ds-device-runner:abc1234",
+                                  "command": ["python", "/ds/vision/device_stage.py", "--source", "{source}",
+                                              "--model", "{slot.detector}", "--imgsz", "320"],
+                                  "slots": {"detector": {"label": "기기 탐지기", "needs": ["detect"],
+                                                         "size": "small", "optional": True}}},
+                       "server": {"cpu_m": 500, "mem_mb": 2048, "roles": ["gpu"]}}}}}
+
+
+def audit_setup(tmp_path, names, sources=("pi12", "robot1"), with_pi12=False, cpu=None, profile=None):
+    from ds_resources import functions as fnc
+    k, r, c = make(tmp_path)
+    k.cluster, k.cpu_ex = AuditNodes(with_pi12), cpu or FakeCpu()
+    k._funcs = fnc.load(AUDIT_FUNCS)
+    rid = k.submit(list(sources), [], profile=profile, functions=names)
+    return k, r, rid
+
+
+def test_audit_case1_executorless_device_stage_is_not_put_on_pi7(tmp_path):
+    """점검 원인 1: 실행체 없는 기기 단계가 pi7 에 놓여 failed 가 되고 판정은 ok 로 남았다 → 이제 놓지 않는다"""
+    k, r, rid = audit_setup(tmp_path, ["tgt"])
+    plan = k.state.data["requests"][rid]["plan"]
+    assert [u["task"] for u in plan["cpu_units"]] == ["tgt.server"]
+    codes = {x["item"]: x["code"] for x in plan["refused"]}
+    assert codes == {"cpu:tgt.device@pi12": "no_executor", "cpu:tgt.device@robot1": "no_executor"}
+    assert plan["functions"]["tgt"]["verdict"] == "degraded" and plan["functions"]["tgt"]["quality"] == "server_only"
+    assert k.cpu_ex.launched == []                                      # 파이에 아무것도 띄우지 않았다
+    assert not [u for u in k.state.units().values() if u.get("status") == "failed"]
+
+
+def test_audit_case2_pi12_stage_goes_to_the_server_not_pi7(tmp_path):
+    """점검 원인 2: pi12 가 k3s 노드가 아니라 pi12 기기 단계가 pi7(robot1 카메라)에 놓였다 →
+    이제 pi12 단계는 그 영상을 받는 서버(파드로 실제로 띄움), robot1 단계는 pi7. 요청량은 고른 모델로"""
+    k, r, rid = audit_setup(tmp_path, ["det"])
+    plan = k.state.data["requests"][rid]["plan"]
+    by = {u["task"]: u for u in plan["cpu_units"]}
+    assert by["det.device@pi12"]["node"] == "wsl" and by["det.device@robot1"]["node"] == "pi7"
+    assert by["det.device@robot1"]["on_source_node"] is True and by["det.device@pi12"]["on_source_node"] is False
+    assert plan["source_nodes"] == {"robot1": "pi7"}
+    # 슬롯을 고르지 않았으면 가장 가벼운 기기 모델을 고르고 그것으로 요청량을 센다
+    # (파이 실측 RSS 반영 뒤 2026-11-30: yolo26n_ncnn 133 MB < yolo26n_seg_cpu 141 MB → 133 × 1.5)
+    assert plan["slots"]["det"]["device"]["detector"] is None
+    assert plan["slots_auto"] == {"det": {"device": {"detector": "yolo26n_ncnn"}}}
+    rb = by["det.device@robot1"]["request_basis"]
+    assert 199 <= by["det.device@robot1"]["requests"]["mem_mb"] <= 200 and rb["model"] == "yolo26n_ncnn"
+    assert rb["basis"] == "model" and rb["declared"]["mem_mb"] == 512
+    assert plan["functions"]["det"]["verdict"] == "ok"
+    launched = {u["task"]: u for u in k.cpu_ex.launched}
+    assert launched["det.device@pi12"]["node"] == "wsl"                  # 서버 대안도 파드로 실제로 띄운다
+    assert launched["det.device@pi12"]["args"]["slots"] == {"detector": "yolo26n_ncnn"}
+    assert "source_node" not in launched["det.device@pi12"]["args"]      # pi12 노드가 없다 — Redis 영상으로 읽는다
+    assert launched["det.device@robot1"]["args"]["source_node"] == "pi7"
+    assert "det.server" not in launched                                  # 서버 단계는 그대로 GPU Executor 몫
+
+
+def test_audit_case2_pi12_prefers_its_own_pi_once_it_joins(tmp_path):
+    """pi12 가 노드로 들어오면 같은 조건에서 서버보다 그 파이(가점) — 「노트북 CPU 만으로는 다중 기기 주장이 어렵다」"""
+    k, r, rid = audit_setup(tmp_path, ["det"], with_pi12=True)
+    by = {u["task"]: u for u in k.state.data["requests"][rid]["plan"]["cpu_units"]}
+    assert by["det.device@pi12"]["node"] == "pi12" and by["det.device@pi12"]["on_source_node"] is True
+
+
+def test_explicitly_emptied_slot_means_no_executor(tmp_path):
+    """사람이 기기 슬롯을 일부러 비우면(None) 저절로 채우지 않는다 — 실행체 없음으로 빠지고 품질만 낮춘다"""
+    prof = {"functions": {"det": {"device": {"detector": None}}}}
+    k, r, rid = audit_setup(tmp_path, ["det"], profile=prof)
+    plan = k.state.data["requests"][rid]["plan"]
+    assert "slots_auto" not in plan
+    assert {x["code"] for x in plan["refused"]} == {"no_executor"}
+    assert plan["functions"]["det"]["verdict"] == "degraded"
+
+
+class FailingCpu(FakeCpu):
+    def launch(self, unit):
+        raise RuntimeError("ImagePullBackOff 흉내")
+
+
+def test_failed_cpu_unit_lowers_the_function_verdict(tmp_path):
+    """실행 실패 반영 — CPU 단위가 failed 면 그 기능 판정을 degraded 로 (점검: failed 인데 ok 로 남았다)"""
+    k, r, rid = audit_setup(tmp_path, ["det"], sources=("robot1",), cpu=FailingCpu())
+    g = k.state.data["requests"][rid]["plan"]["functions"]["det"]
+    assert g["verdict"] == "degraded" and g["quality"] == "server_only"
+    assert g["failed_units"] == ["det.device@robot1"] and "실행 실패" in g["reason"]
+    low = [x for x in r.rows if x["event"] == "degraded" and x.get("code") == "cpu_launch_failed"]
+    assert low and low[0]["function"] == "det" and low[0]["quality"] == "server_only"
+
+
+def test_no_k3s_means_no_pod_executor_for_device_stages(tmp_path):
+    """k3s 가 없으면 파드를 띄울 곳이 없다 — 이미지뿐인 기기 단계는 서버에 「적어만 두지」 않고 실행체 없음으로"""
+    from ds_resources import functions as fnc
+    k, r, c = make(tmp_path)
+    k._funcs = fnc.load(AUDIT_FUNCS)
+    rid = k.submit(["pi13"], [], functions=["det"])
+    plan = k.state.data["requests"][rid]["plan"]
+    assert [x["code"] for x in plan["refused"]] == ["no_executor"] and "k3s 없음" in plan["refused"][0]["reason"]
+    assert [u["task"] for u in plan["cpu_units"]] == ["det.server"]

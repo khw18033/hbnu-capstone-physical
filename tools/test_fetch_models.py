@@ -1,4 +1,4 @@
-"""tools/fetch_models.py — 가중치 받기 · 검증 (2026-11-25, Docker 계획 D3).
+"""tools/fetch_models.py — 가중치 받기 · 검증.
 
 네트워크는 쓰지 않는다: 받기는 이 테스트가 띄우는 로컬 http.server, git 은 임시 저장소로 시험한다.
 """
@@ -109,6 +109,7 @@ def test_needed_options():
         fm.needed(["없는선택지"])
 
 
+@pytest.mark.weights
 def test_needed_targeted_follows_cue_needs(monkeypatch):
     """빈 models/ 처럼 아무 가중치도 없어도 단서 needs (clip · depth · OVD) 를 따라 받을 목록이 나온다."""
     monkeypatch.setattr(cc, "have", lambda key, files: False)
@@ -125,6 +126,7 @@ def test_needed_targeted_follows_cue_needs(monkeypatch):
     assert "depth" not in fm.needed([], prof, {})[0]
 
 
+@pytest.mark.weights
 def test_needed_trained_target_and_reid():
     need, trained = fm.needed(["targeted"], {"models": {"targeted": {"targets": ["demo_box"]}},
                                              "features": {"reid": True}}, {})

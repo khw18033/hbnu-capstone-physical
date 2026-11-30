@@ -5,7 +5,7 @@
   python -m ds_resources.cli run    --sources ... --models ... [--profile 파일]
       요청을 내고 감시한다. Ctrl+C · SIGTERM(런처 ds_stop.sh)이면 맡은 작업을 멈추고 끝낸다.
       시작할 때 지난 실행이 남긴 작업을 정리한다(GPU 를 두 번 쓰지 않게).
-  python -m ds_resources.cli status [--json]
+  python -m ds_resources.cli status [--json]   (--json: 단위마다 unit · function · stage · source · node · state · fps · executor)
       실행 상태 파일을 읽기만 한다.
   python -m ds_resources.cli places [--json]
       수동 배치가 고를 수 있는 것 — 지금 보이는 노드와 놓을 수 있는 작업 단위. 읽기만 한다.
@@ -28,6 +28,7 @@ k3s 가 없는 사용자는 아무것도 안 해도 local(data_stream 기기 GPU
 """
 import argparse
 import json
+import subprocess
 import os
 import signal
 import sys
@@ -76,6 +77,70 @@ def build(args, writer):
 
 def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
+#: status --json 이 단위마다 내는 칸 (2026-11-30, 칸 추가 — 빌더가 읽는다). 기존 단위 기록 칸은 그대로 둔다
+STATUS_KEYS = ("unit", "function", "stage", "source", "node", "state", "fps", "executor")
+
+
+def _tel(r, key):
+    try:
+        raw = r.get(key)
+        return json.loads(raw) if raw else None
+    except Exception:  # noqa: BLE001 — Redis 가 없어도 상태는 낸다 (fps 만 모름)
+        return None
+
+
+def _gpu_tel(r, pid):
+    try:
+        for k in r.scan_iter("%s*:%s" % (ge.TELEMETRY_PREFIX, pid), count=100):
+            return _tel(r, k)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def status_row(uid, u, r=None, local=None):
+    """단위 기록 하나 → {unit, function, stage, source, node, state, fps, executor} (+ GPU 묶음이면 sources · fps_by_source).
+
+    unit      CPU · 기능 단계는 배치표 이름(task — 예 object_detect.device@pi12), GPU 묶음은 gpu:<모델+모델>
+    source    그 단계의 소스. GPU 묶음이 소스 하나면 그것, 여럿이면 null (sources 에 전부)
+    node      놓인 노드 (GPU 묶음은 data_stream 기기 — local)
+    state     단위 상태 (starting · running · loaded · local · stopped · failed · replaced …)
+    fps       지금 처리 fps — 하트비트(cpu_telemetry:<단위>) · 비전 보고(vision_telemetry)에서. 못 읽으면 null
+    executor  pod(k3s 파드) · local(data_stream 기기 명령) · extension(외부 팩) · gpu(GPU Executor)"""
+    kind = u.get("kind")
+    row = {k: None for k in STATUS_KEYS}
+    row.update(function=u.get("function"), stage=u.get("stage"), state=u.get("status"))
+    if kind == "gpu":
+        devs = list(u.get("devices") or [])
+        row.update(unit="gpu:" + "+".join(u.get("models") or []), stage=u.get("stage") or "server",
+                   source=devs[0] if len(devs) == 1 else None, node=u.get("node") or local, executor="gpu")
+        extra = {"sources": devs}
+        tel = _gpu_tel(r, u.get("pid")) if (r is not None and u.get("pid")) else None
+        streams = (tel or {}).get("streams") or {}
+        by = {s: (streams.get(s) or {}).get("fps") for s in devs if (streams.get(s) or {}).get("fps") is not None}
+        if by:
+            extra["fps_by_source"] = by
+            row["fps"] = round(sum(float(v) for v in by.values()), 2)
+        row.update(extra)
+        return row
+    row.update(unit=u.get("task") or uid, source=u.get("source"), node=u.get("node"))
+    ex = u.get("executor")
+    if not ex:
+        ex = "local" if u.get("status") == "local" else ("pod" if kind == "cpu" else None)
+    row["executor"] = ex
+    if r is not None and kind == "cpu" and u.get("status") in ("starting", "running"):
+        tel = _tel(r, "cpu_telemetry:" + uid)
+        if tel and tel.get("fps") is not None:
+            row["fps"] = tel["fps"]
+    return row
+
+
+def status_json(units, r=None, local=None):
+    """status --json — {단위 id: 단위 기록 + STATUS_KEYS 칸}. 기존 기록 칸은 그대로 두고 칸만 더한다
+    (function · stage · source · node 는 기록에서 온 같은 값이다)"""
+    return {uid: dict(u, **status_row(uid, u, r, local)) for uid, u in sorted(units.items())}
 
 
 def kv_pairs(items, what):
@@ -128,8 +193,17 @@ def brief(p):
             mark.append("수동")
         if u.get("limit_mode") == "none":
             mark.append("한도 없음" + (" (%s)" % ", ".join(u["waived"]) if u.get("waived") else ""))
+        if u.get("source"):                             # 소스에 묶인 기기 단계 — 그 파이인가, 서버 대안인가
+            mark.append("소스 노드" if u.get("on_source_node") else "%s 대신" % (u.get("source_node") or u["source"]))
         lines.append("CPU %s: %s%s%s" % (u["task"], u["node"], (" [%s]" % ", ".join(mark)) if mark else "",
                                           (" (%s)" % u["reason"]) if u.get("reason") else ""))
+        rb = u.get("request_basis")
+        if rb:
+            req = u.get("requests") or {}
+            lines.append("  요청 %s m · %s MB — %s" % (
+                req.get("cpu_m"), req.get("mem_mb"),
+                ("%s %s MB × %.1f" % ("+".join(rb.get("models") or []), rb.get("model_mem_mb"), rb.get("factor") or 0)
+                 if rb.get("basis") == "model" else "계약 고정값" + ((" (%s)" % rb["why"]) if rb.get("why") else ""))))
     for d in plan["degraded"]:
         lines.append("낮춤: %s — %s" % (d["item"], d["reason"]))
     for d in plan.get("waiting", []):
@@ -232,7 +306,8 @@ def main(argv=None):
                     help="수동 배치 — 그 작업을 고른 노드에 (none 은 올리지 않음)")
     ap.add_argument("--limit", nargs="*", default=[], metavar="노드=cpu:0.2,mem:0.1,cores:1,temp:80,gpu:300",
                     help="노드별 한도 — 비워 둘 비율(cpu, mem), 비울 코어(cores), 온도 한계(temp), "
-                         "GPU 예비 MB(gpu), fps 상한(fps). 서버에도 걸 수 있다(기본은 없음)")
+                         "GPU 예비 MB(gpu), fps 상한(fps), 기기 단계 수 상한(stages — small 노드 기본 1). "
+                         "서버에도 걸 수 있다(기본은 없음)")
     ap.add_argument("--cluster", default=os.environ.get("DS_CLUSTER", "auto"), help="auto | none | 모듈:클래스")
     ap.add_argument("--redis", default="redis://127.0.0.1:6380/0")
     ap.add_argument("--redis-public", help="파이 파드가 닿는 Redis 주소 (기본: 이 기기 테일넷 주소 :6380)")
@@ -264,7 +339,15 @@ def main(argv=None):
         st = StateFile(STATE, writer=False)
         units = st.units()
         if a.json:
-            print(json.dumps(units, ensure_ascii=False, indent=1))
+            r = None
+            try:
+                import redis
+                r = redis.Redis.from_url(a.redis, socket_connect_timeout=0.5, socket_timeout=0.5)
+                r.ping()
+            except Exception:  # noqa: BLE001 — Redis 없이도 상태는 낸다 (fps 만 null)
+                r = None
+            from ds_resources import settings as _st
+            print(json.dumps(status_json(units, r, _st.node_name()), ensure_ascii=False, indent=1))
         else:
             for uid, u in sorted(units.items(), key=lambda kv: kv[1].get("started_at") or 0):
                 print("%-28s %-6s %-9s %s %s" % (uid, u.get("kind"), u.get("status"), u.get("node", ""),
@@ -280,12 +363,13 @@ def main(argv=None):
                    "mem": "headroom_mem", "headroom_mem": "headroom_mem",
                    "cores": "cores_reserved", "cores_reserved": "cores_reserved",
                    "temp": "temp_max", "temp_max": "temp_max",
-                   "gpu": "gpu_spare_mb", "gpu_spare_mb": "gpu_spare_mb", "fps": "fps"}.get(k.strip())
+                   "gpu": "gpu_spare_mb", "gpu_spare_mb": "gpu_spare_mb", "fps": "fps",
+                   "stages": "max_device_stages", "max_device_stages": "max_device_stages"}.get(k.strip())
             if not key:
-                raise SystemExit("--limit 는 cpu:0.2, mem:0.1, cores:1, temp:80, gpu:300, fps:10 중에서 적으세요 "
+                raise SystemExit("--limit 는 cpu:0.2, mem:0.1, cores:1, temp:80, gpu:300, fps:10, stages:1 중에서 적으세요 "
                                  "(받은 것: %r)" % b)
             try:
-                one[key] = int(float(v)) if key == "cores_reserved" else float(v)
+                one[key] = int(float(v)) if key in ("cores_reserved", "max_device_stages") else float(v)
             except ValueError:
                 raise SystemExit("--limit %s 의 값이 수가 아닙니다: %r" % (key, v))
         if one:
@@ -365,6 +449,7 @@ def main(argv=None):
         return 0
 
     k = build(a, writer=True)
+    k.ext_popen = subprocess.Popen                  # run 만 외부 팩 단위를 실제로 띄운다 (plan · 시험은 적기만)
     n = k.cleanup_previous()
     if n:
         log("지난 실행이 남긴 작업 %d개를 정리함" % n)

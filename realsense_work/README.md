@@ -3,13 +3,8 @@
 pi6 에 USB 로 붙은 **RealSense D455 의 컬러 스트림**을 data_stream 의 소스
 `realsense`(포트 10005)로 들인다.
 
-> 2026-11-16 카메라를 **다시 pi6 로** 되돌렸다(ds5 에는 둘째 드론 drone2 만 남는다). `camera_id` 는 다시
-> `pi6-realsense-d455-color` 다. ds5 의 `realsense-mjpeg` 서비스는 disable 해야 한다.
->
-> 2026-11-13 카메라를 **pi6 에서 ds5 로** 옮겼다. ds5 에도 같은 경로(`~/pf_runtime/venv`,
-> `~/realsense_mjpeg.py`)와 같은 서비스를 깔았고 컬러 노드도 같은 `/dev/video4` 다.
-> pi6 의 `realsense-mjpeg` 서비스는 disable 했다. `camera_id` 는 기기 이름에서 따므로
-> 지금은 `ds5-realsense-d455-color` 다(예전 `pi6-realsense-d455-color`).
+`camera_id` 는 기기 이름에서 따므로 pi6 에 붙이면 `pi6-realsense-d455-color` 다. 다른 파이로 옮기면 그 기기에
+같은 경로(`~/pf_runtime/venv`, `~/realsense_mjpeg.py`)와 서비스를 깔고, 원래 기기의 `realsense-mjpeg` 서비스는 disable 한다.
 
 ## 왜 이 모양인가
 
@@ -80,3 +75,24 @@ MJPEG 파트마다 `Frame-Meta` 한 줄을 싣는다(DS-03). 받는 쪽이 그�
 
 `camera.hfov_deg 90` 은 **제원값**이고 관측이 아니다(`"source": "datasheet"`).
 보정 전에는 거리·좌표의 확정 근거로 쓰지 않는다.
+
+## RealSense SDK (pyrealsense2) — pi6 설치
+
+pi6 의 시스템 파이썬은 3.13 이고 PyPI 의 aarch64 휠은 cp39 · cp310 · cp312 까지라, **uv 로 만든 파이썬 3.12 전용 환경**에 깐다.
+시스템 · 기존 컬러 송출(`realsense-mjpeg.service`, 다른 venv)은 건드리지 않는다. sudo 없이 된다.
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh          # ~/.local/bin/uv
+uv venv --python 3.12 ~/rs_venv
+uv pip install --python ~/rs_venv/bin/python "pyrealsense2==2.59.2.11152" "numpy<2.3" opencv-python-headless
+~/rs_venv/bin/python -c "import pyrealsense2 as rs; print(len(rs.context().query_devices()))"   # 1
+```
+
+확인한 것 (실측):
+- D455 · 펌웨어 5.15.1.55 · USB 3.2. 공장 보정값을 읽는다 — 깊이 축척 0.001 m, 848×480 깊이 fx 433.66(제원 어림 약 447 → 약 3% 차이),
+  컬러↔깊이 거리 59 mm. 값은 기기 전용이라 `config/realsense_pi6.json`(git 제외)에 둔다.
+- **깊이 스트림은 기존 컬러 송출과 동시에 된다** — SDK 로 깊이만 열어도 `:8090` 컬러 프레임이 계속 오르고 read_fails 0.
+- 깊이 848×480@15 요청에 실측 13.7 fps, 하드웨어 시각(sensor_timestamp) 붙음.
+- 깊이 필터(spatial → temporal → hole filling): 빈 화소 **20.6% → 1.0%**, pi6 에서 장당 23 ms.
+- IMU(Motion Module)는 아직 안 보인다 — HID 접근에 udev 규칙이 필요하다(sudo). 아래 한 줄을 pi6 에서 사용자가 돌린다:
+  `sudo curl -fsSL -o /etc/udev/rules.d/99-realsense-libusb.rules https://raw.githubusercontent.com/IntelRealSense/librealsense/master/config/99-realsense-libusb.rules && sudo udevadm control --reload-rules && sudo udevadm trigger`

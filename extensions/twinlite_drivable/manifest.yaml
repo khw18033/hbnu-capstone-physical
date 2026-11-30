@@ -1,0 +1,70 @@
+# 외부 기능 팩 — TwinLiteNet+ 주행 가능 영역 (nav_suggest 의 둘째 Provider · 기기 단계 CPU, 2026-11-30)
+# 목적: 같은 capability(nav_suggest) 에 다른 Provider 를, 그리고 파이 CPU(기기 단계) 에서 돌려 확장 구조의 범용성을
+#       보이는 것. 성능은 보장하지 않는다(warranty: none) — BDD100K 도로 영상으로 학습한 모델이다.
+id: twinlite_drivable
+version: 0.1.0
+name:
+  ko: TwinLiteNet+ 주행 가능 영역 (권고 경로)
+  en: TwinLiteNet+ drivable area (suggested path)
+license: MIT            # 코드 — https://github.com/chequanghuy/TwinLiteNetPlus/blob/90f1b8695ae311d5123b05f8534b2e11e42499d2/LICENSE
+weights_license: MIT    # 가중치 — README 「Pre-trained Model」 링크(작성자 배포) · 「TwinLiteNetPlus is released under the MIT Licence」.
+                        # 가중치에 따로 붙은 라이선스는 없다 → 저장소 MIT 를 따른다고 본다.
+warranty: none
+license_evidence:
+  code: https://github.com/chequanghuy/TwinLiteNetPlus/blob/main/LICENSE
+  weights: https://github.com/chequanghuy/TwinLiteNetPlus#pre-trained-model
+  # 주의(보고 사항): 학습 데이터 BDD100K 는 데이터셋 자체 약관이 따로 있다(연구 · 비영리 사용 조건).
+  # 가중치 배포 라이선스(MIT)와 별개이며, 상업 배포 전에는 법무 판단이 필요하다 — 시연 · 입증용으로만 쓴다.
+  training_data: https://bdd-data.berkeley.edu/
+source:
+  code:
+    git: https://github.com/chequanghuy/TwinLiteNetPlus
+    commit: 90f1b8695ae311d5123b05f8534b2e11e42499d2
+  weights:
+    # 작성자가 README 에 건 Google Drive 폴더(1EqBzUw0b17aEumZmWYrGZmbx_XJqU-vz)의 파일
+    - url: https://drive.usercontent.google.com/download?id=1SvD03WZOq8eN4X0bMFNZyzj4upZM1QVl&export=download&confirm=t
+      file: nano.pth
+      sha256: 4b76d7fe57b86a7f0583f8a07fcd767a60177fc9b054386161e1c3e12a492129
+    - url: https://drive.usercontent.google.com/download?id=1N7jNsa8P1dM-UevqPRsx6heUpN4L00FJ&export=download&confirm=t
+      file: small.pth
+      sha256: 0dd3bd7356a5b70e1d21ae60cd09b55641b48bde738393177f94daff17ab6360
+# 준비 단계(계약에 더한 칸): 받은 .pth 를 ONNX 로 바꾼다. torch 가 있는 Python 으로 한 번 — 팩 환경에는 torch 가 없다.
+# sha256 은 torch 2.x · opset 17 · 1x3x384x640 고정 입력으로 내보낸 값(같은 판이면 같다, 다르면 알리기만 한다).
+prepare:
+  script: export_onnx.py
+  python: torch            # 팩 .venv 가 아니라 torch 가 있는 환경 (예: 저장소 venv)
+  needs: [vendor, weights]
+  produces:
+    - file: twinlitenetplus_nano_384x640.onnx
+      sha256: 7be8e7286097482d54f18cc05cf134d643dc07ddf38ad1d94938df3a1416a15b
+    - file: twinlitenetplus_small_384x640.onnx
+      sha256: 8f76109fefd81060f7cf7440371c517dfcf9bf7a78d64214c0e7d4bca8961ed5
+capability: nav_suggest
+stage: device
+runs_on: [cpu_arm64, cpu_x86]
+resources:
+  gpu_mb: 0
+  mem_mb: 256              # 파이 3 실측 RSS 위로 여유 (README 실측 표)
+  cpu_m: 1500
+inputs: [camera]
+outputs:
+  stream: nav_stream
+  kind: drivable_mask      # + waypoints (마스크 아래쪽 중앙선에서 뽑은 권고 경로 — 가정)
+  kinds: [drivable_mask, waypoints]
+  note: 권고 경로는 주행 가능 마스크의 아래쪽 중앙선을 따라 뽑은 가정이다. waypoints(미터)는 config.camera 를 줄 때만.
+entry: "adapter:Adapter"
+python:
+  requirements: requirements.txt
+# 기기 이미지 (python -m ds_resources.ext_image build <id>) — ds-device-runner 위에 팩 파일만 얹는다
+image:
+  base: ds-device-runner:0165c53
+  files: [manifest.yaml, adapter.py, requirements.txt, weights/twinlitenetplus_nano_384x640.onnx,
+          weights/twinlitenetplus_small_384x640.onnx]
+# Adapter cfg 기본값 (실행 때 덮어쓸 수 있다)
+config:
+  model: twinlitenetplus_nano_384x640.onnx
+  rows: 12
+  top_frac: 0.35
+  min_run_frac: 0.06
+  mask_png: true
+  # camera: {height_m: 0.3, pitch_deg: 15, hfov_deg: 62.2}   # 주면 waypoints(미터)를 낸다 — 로봇마다 다르다

@@ -54,3 +54,47 @@ venv
 venv/
 .venv
 .venv/
+
+# 외부 기능 팩 (ds_resources/extensions.py) — manifest · adapter · requirements 만 올린다. 설치가 만드는 것은 기기마다 다르다
+extensions/*/.venv/
+extensions/*/vendor/
+extensions/*/vendor.tmp/
+extensions/*/weights/
+extensions/*/.state.json
+
+# 선택 의존 시험 환경 (디지털 트윈 3D 창 등) — requirements/*.txt 로 다시 만든다
+.venvs/
+
+# ---- 공개 저장소에 올리지 않는 것 (저장소 이전 정리)
+# 계획 · 보고 · 내부 문서 (로컬에만 둔다)
+/*_26[0-9][0-9][0-9][0-9].md
+/data_stream_가이드.md
+/배포_가이드.md
+/데이터 스트림 사용자 매뉴얼.md
+docs/*_26[0-9][0-9][0-9][0-9].md
+docs/guide_img/
+vision/mockup/
+*.bak
+
+# 실험 코드 (공용 기능이 아님)
+/unidepth_dual_yolo.py
+/unidepth_dual_yolo_config.yaml
+/check_v2.py
+/v2_run_check.py
+/v2_upload_selftest.py
+tools/twin_match_experiment.py
+tools/test_twin_match_experiment.py
+
+# 수집 데이터와 그것으로 만든 것
+/KakaoTalk_*.jpg
+vision/assets/butane_ref/prototypes.npz
+
+# 외부 가중치 · 결과물 (설치 때 원래 배포처에서 받는다)
+weights/
+*.safetensors
+*.engine
+*.ncnn.bin
+*.ncnn.param
+*_ncnn_model/
+*.ply
+*.rrd

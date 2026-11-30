@@ -3,7 +3,7 @@
 표준 라이브러리 + yaml 만 쓴다. orchestrator/ 를 import 하지 않는다 — 계약은 실행 방식보다 아래에 있다.
 
 왜 있나: cpu_tasks 에는 중요도 · 마감 · 고정 · 센서 요구를 적는 칸이 없어 「안전 제어는 로봇 안에서만,
-1차 추론은 기기, 무거운 모델은 서버」(비전_오케스트레이션_의사결정_스케줄링_261125.md §10)를 코드로 적을 수
+1차 추론은 기기, 무거운 모델은 서버」를 코드로 적을 수
 없었다. 이 모듈이 그 계약을 읽는다. 배치 알고리즘(placement/1)은 아직 이것을 쓰지 않는다 — 계약이 먼저다.
 
   load(경로 | 사전)         → {기능: {pattern, criticality, trigger, note, forbid, stages, ...}}
@@ -15,6 +15,11 @@
                              빠진다 — 오케스트레이터는 그것을 「놓는」 게 아니라 있는지 보고 없으면 알린다
   pairs(stages, placed)    → {기능: {verdict: ok | degraded | rejected, ...}}. 판정만 돌려준다 — 스트림에 쓰지 않는다
   as_cpu_task(stage)       → placement.place_cpu 가 받는 작업 사전 (옛 cpu_tasks 와 같은 칸 이름 · 같은 뜻)
+  executor(stage, picks)   → (pod | local | none | extension, 까닭) 단계를 무엇으로 띄우나 (2026-11-30)
+  extension_command(stage) → 외부 팩(Provider) 실행 명령 (EXTENSION_COMMAND 계약 — python -m ds_resources.extensions run …)
+  robots(reg) · robot_targets(stage, sources, table) → 로봇 능력표 · needs.robot 을 갖춘 대상 로봇
+  size_stage(stage, picks, models) → 기기 단계 요청량을 슬롯에 고른 모델의 메모리 × MODEL_MEM_FACTOR 로
+                             (근거는 단계의 request_basis 칸 — 계획 cpu_units 로 그대로 간다)
 
 역할 슬롯 (slots/1, 2026-11-27) — 단계마다 「어떤 능력의 모델이 들어갈 자리」를 선언한다.
   stages.<단계>.slots.<역할>: {label, label_en, needs: [능력], optional, multi, size: small|any,
@@ -29,6 +34,7 @@
 배치표 · 가시화가 쓰던 이름(cpu:<이름>)이 바뀌지 않는다. functions 에 같은 이름이 있으면 functions 가 이긴다.
 그 밖의 단계는 unit 이 「<기능>.<단계>」 다 — 한 기능이 기기 · 서버 둘에 놓일 수 있으니 이름이 갈려야 한다.
 """
+import math
 import re
 
 import yaml
@@ -64,15 +70,24 @@ PRIORITY_CLASSES = {"safety": "ds-safety-high", "mission": "ds-mission", "best_e
 FUNCTION_KEYS = ("pattern", "criticality", "trigger", "note", "forbid", "stages", "options",
                  "produces", "consumes", "params")
 FUNCTION_REQUIRED = ("pattern", "criticality", "trigger", "note", "stages")
-NEEDS_KEYS = ("arch", "sensors", "accel", "cores")
+NEEDS_KEYS = ("arch", "sensors", "accel", "cores", "robot")
+#: 로봇 능력 (2026-11-30, 사용자 결정 「움직일 수 있는 로봇에만 부여」) — 레지스트리 robots.<소스>.caps 와
+#: 단계 needs.robot 이 이 이름을 쓴다. 로봇을 더할 때 robots 절에 그 로봇의 능력을 적는다(가이드: 레지스트리 robots 머리말)
+#:   camera      영상 소스가 있다          locomotion  스스로 움직일 수 있다(다리 · 바퀴 — 지상 이동)
+#:   flight      난다(드론)                 manipulator 팔 · 그리퍼가 있다
+ROBOT_CAPS = ("camera", "locomotion", "flight", "manipulator")
+#: 사람 승인 — human 이면 그 단계는 보고 → 웹 화면 경로 오버레이 → 사람 승인 뒤에만 실제로 움직인다(오케스트레이터가
+#: 저절로 돌리지 않는다). 기본 none
+APPROVALS = ("none", "human")
 #: 자원 칸 — cpu_tasks 와 같은 이름 · 같은 뜻
 RESOURCE_KEYS = ("cpu_m", "mem_mb", "frame_kb", "fps", "proc_ms", "roles", "placement",
-                 "image", "command", "local_command", "env")
+                 "image", "command", "local_command", "env", "extension")
 STAGE_KEYS = ("pin", "needs", "deadline_ms", "egress_kb", "state", "optional", "note",
-              "per_source", "slots", "produces", "consumes") + RESOURCE_KEYS
+              "per_source", "slots", "produces", "consumes", "approval") + RESOURCE_KEYS
 #: 기능 사이에 오가는 결과물 (work/1, 2026-11-27) — 기능 · 단계가 produces · consumes 로 적는다.
 #: 작업 그래프(ds_resources/workgraph.py)가 이것으로 「누가 누구의 결과를 쓰는가」를 잇고 같은 일을 한 번만 돌린다
-ARTIFACTS = ("detections", "target_detections", "tracks", "identities", "depth", "embeddings", "masks", "scene_text")
+ARTIFACTS = ("detections", "target_detections", "tracks", "identities", "depth", "embeddings", "masks", "scene_text",
+             "nav_path")
 #: 기능 매개변수 (work/1) — functions.<기능>.params.<이름>: {kind, ...}. 프로필 최상위 function_params 로 고른다
 #:   choice   {choices, default, labels: {값: 한글}, labels_en}   정해진 값 중 하나 (reid scope)
 #:   function {artifact}       그 소스에 함께 고른 기능 중 그 결과물을 내는 것 하나 (object_track input)
@@ -92,6 +107,21 @@ CUE_SLOT_LABELS = {"ovd": ("OVD 동의 모델", "OVD agreement"), "depth": ("거
 #: 수로 적는 자원 칸 (없으면 null)
 NUMERIC_KEYS = ("cpu_m", "mem_mb", "frame_kb", "fps", "proc_ms")
 NAME_RE = re.compile(r"[a-z][a-z0-9_]*\Z")
+#: 기기 단계 요청량 (2026-11-30) — 그 단계 슬롯에 고른 모델이 실제로 쓰는 메모리 × 이 배수.
+#: 모델의 mem_mb · bench.rss_mb 는 프로세스 최대 RSS(실측 · x86 어림)다. 1.5 = 파이(arm64)의 다른 할당기 ·
+#: 프레임 버퍼 · 입력 크기 흔들림 몫. 이것으로 계약의 고정값(1200~1600 m · 512 MB)이 Pi 3(905 MB)을 막던 것을 푼다
+MODEL_MEM_FACTOR = 1.5
+#: 명령 안의 역할 슬롯 자리 ({slot.detector}) — 비어 있으면 파드를 띄울 수 없다 (k3s_executor.fill_command 와 같은 규칙)
+SLOT_HOLE = re.compile(r"\{slot\.([A-Za-z0-9_]+)\}")
+#: 기기 단계 실행체 — pod(image · command 로 k3s 파드) · local(data_stream 기기의 local_command 만) · none(없음) ·
+#: extension(외부 팩이 제공 — 단계에 extension: true, 2026-11-30)
+EXECUTORS = ("pod", "local", "none", "extension")
+#: 외부 팩(Provider) 실행 명령 — 계약이다. 실행 모듈(ds_resources/extensions)은 이 형식을 받는다.
+#: 자리표시는 k3s 실행기와 같은 이름: {function} {stage} {source} {unit_id} {node}. 소스가 없는 단계는 --source 를 뺀다.
+#: 외부 팩의 의존성은 팩 전용 환경에만 있다 — 이 명령은 core Python 으로 시작하고 모듈이 팩 환경으로 넘긴다.
+#: 지금은 팩이 data_stream 기기에만 설치되므로 extension 단계는 local 처럼 data_stream 기기에만 놓인다
+EXTENSION_COMMAND = ("python", "-m", "ds_resources.extensions", "run", "--function", "{function}", "--stage", "{stage}",
+                     "--source", "{source}", "--unit-id", "{unit_id}", "--node", "{node}")
 
 
 # ---------------------------------------------------------------- 검사 (streams.check_code 방식)
@@ -163,10 +193,14 @@ def _env(value, what):
 
 def _needs(value, what):
     body = _dict({} if value is None else value, NEEDS_KEYS, what)
-    return {"arch": _one(body.get("arch", "any"), ARCHS, what + ".arch"),
-            "sensors": sorted(_subset(body.get("sensors"), SENSORS, what + ".sensors")),
-            "accel": _one(body.get("accel", "none"), ACCELS, what + ".accel"),
-            "cores": _opt_num(body, "cores", what)}
+    out = {"arch": _one(body.get("arch", "any"), ARCHS, what + ".arch"),
+           "sensors": sorted(_subset(body.get("sensors"), SENSORS, what + ".sensors")),
+           "accel": _one(body.get("accel", "none"), ACCELS, what + ".accel"),
+           "cores": _opt_num(body, "cores", what)}
+    robot = sorted(_subset(body.get("robot"), ROBOT_CAPS, what + ".robot"))
+    if robot:                                       # 대상 로봇이 가져야 할 능력 — 칸 추가 (적은 단계에만 생긴다)
+        out["robot"] = robot
+    return out
 
 
 # ---------------------------------------------------------------- 역할 슬롯
@@ -301,11 +335,17 @@ def _stage(fn, side, body, what):
           "command": _cmd(body.get("command"), what + ".command"),
           "local_command": _cmd(body.get("local_command"), what + ".local_command"),
           "env": _env(body.get("env"), what + ".env"),
+          # 외부 팩이 제공하는 실행체 (2026-11-30) — image · command 대신. 실행은 EXTENSION_COMMAND
+          "extension": _bool(body.get("extension", False), what + ".extension"),
+          "approval": _one(body.get("approval", "none"), APPROVALS, what + ".approval"),
           "slots": _slots(body.get("slots"), what + ".slots"),
           "produces": _artifacts(body.get("produces"), what + ".produces"),
           "consumes": _artifacts(body.get("consumes"), what + ".consumes")}
     for k in NUMERIC_KEYS:
         st[k] = _opt_num(body, k, what)
+    if st["extension"] and (st["image"] or st["command"]):
+        raise ValueError("%s 는 extension: true 라서 image · command 를 적지 않는다 (실행은 %s)"
+                         % (what, " ".join(EXTENSION_COMMAND[:4])))
     if st["pin"] not in ("none", side):
         raise ValueError("%s.pin 은 %r 일 수 없다 (그 단계 쪽인 %r 이나 none)" % (what, st["pin"], side))
     return st
@@ -414,7 +454,19 @@ def _registry(src=None):
         reg = yaml.safe_load(f) or {}
     if not isinstance(reg, dict):
         raise ValueError("레지스트리 %s 가 사전이 아니다" % path)
+    if src is None:
+        reg = with_extensions(reg)
     return reg
+
+
+def with_extensions(reg):
+    """등록한 외부 기능 팩(ds_resources/extensions.py)을 models 로 얹는다 — 그 기능 슬롯의 선택지에 팩 id 가 뜬다.
+    팩이 없거나 무엇이 틀려도 원래 사전 그대로 (core 는 팩 없이 돈다)"""
+    try:
+        from ds_resources import extensions
+        return extensions.overlay(reg)
+    except Exception:  # noqa: BLE001
+        return reg
 
 
 def load(src=None):
@@ -568,6 +620,158 @@ def pairs(stages, placed=None):
     return dict(sorted(out.items()))
 
 
+# ---------------------------------------------------------------- 기기 단계 실행체 · 요청량 (2026-11-30)
+def slot_holes(stage):
+    """명령이 채워 달라는 역할 슬롯 이름들 (적은 순서, 겹침 없이)"""
+    out = []
+    for x in stage.get("command") or ():
+        for role in SLOT_HOLE.findall(str(x)):
+            if role not in out:
+                out.append(role)
+    return out
+
+
+def _empty(v):
+    return v is None or v == [] or v == ""
+
+
+def executor(stage, picks=None):
+    """그 단계를 무엇으로 띄우나 → (pod | local | none, 사람이 읽는 까닭).
+
+    pod    image · command 가 있고 명령의 {slot.<역할>} 이 모두 채워졌다 — k3s 파드로 (파이 · 서버 노드 모두)
+    local  image · command 는 없고 local_command 만 있다 — data_stream 기기에서만 (옛 cpu_tasks 와 같다)
+    none   띄울 것이 없다 — 배치하지 않는다 (자점검 261127 원인 1: 명세 없이 파이에 놓여 failed 가 됐다)
+    extension  단계에 extension: true — 외부 팩이 제공한다(EXTENSION_COMMAND). data_stream 기기에서 돈다
+    picks  {역할: 모델 | [모델] | None} 그 기능 · 단계에 고른 것. None 이면 슬롯은 보지 않는다"""
+    if stage.get("extension"):
+        return "extension", "외부 팩이 제공 (python -m ds_resources.extensions run)"
+    if stage.get("image") and stage.get("command"):
+        if picks is not None:
+            empty = [r for r in slot_holes(stage) if _empty(picks.get(r))]
+            if empty:
+                if stage.get("local_command"):
+                    return "local", "역할 슬롯 %s 에 고른 모델이 없어 파드는 못 띄움 — data_stream 기기 명령으로" % (
+                        ", ".join(empty))
+                return "none", "실행체 없음 — 역할 슬롯 %s 에 고른 모델이 없음 (명령을 채울 수 없다)" % ", ".join(empty)
+        return "pod", "파드 (%s)" % stage["image"]
+    if stage.get("local_command"):
+        return "local", "data_stream 기기 명령만 있음 (local_command)"
+    return "none", "실행체 없음 — 계약만 (image · command 가 없다)"
+
+
+def extension_command(stage, unit_id=None, node=None):
+    """extension 단계의 실행 명령 (EXTENSION_COMMAND 를 채운 것). 소스가 없으면 --source 를 뺀다.
+    unit_id · node 를 모르면 그 자리도 뺀다 (미리 보기). extension 단계가 아니면 None"""
+    if not stage.get("extension"):
+        return None
+    vals = {"function": stage.get("function"), "stage": stage.get("stage"), "source": stage.get("source"),
+            "unit_id": unit_id, "node": node}
+    out, it = [], iter(EXTENSION_COMMAND)
+    for x in it:
+        if x.startswith("--"):
+            v = vals.get(next(it)[1:-1])
+            if v:
+                out += [x, str(v)]
+        else:
+            out.append(x)
+    return out
+
+
+def robots(reg):
+    """레지스트리 robots 절 → {소스: {caps: [능력], note, node}}. 모르는 능력은 ValueError (ROBOT_CAPS)"""
+    body = (reg or {}).get("robots") or {}
+    if not isinstance(body, dict):
+        raise ValueError("레지스트리 robots 절은 사전이어야 한다")
+    out = {}
+    for src, r in sorted(body.items()):
+        r = _dict(r or {}, ("caps", "note", "node", "label"), "robots.%s" % src)
+        out[str(src)] = {"caps": sorted(_subset(r.get("caps"), ROBOT_CAPS, "robots.%s.caps" % src)),
+                         "note": str(r.get("note") or ""), "node": r.get("node"), "label": r.get("label")}
+    return out
+
+
+def robot_targets(stage, sources, robot_table):
+    """그 단계를 맡길 수 있는 대상 로봇(소스) — needs.robot 능력을 모두 가진 것만. needs.robot 이 없으면 None(제약 없음).
+    대상 로봇은 바꿀 수 있다 — 고른 소스 중에서 능력이 맞는 것이 대상이다"""
+    want = set(((stage.get("needs") or {}).get("robot")) or ())
+    if not want:
+        return None
+    return [s for s in sorted(set(sources or ())) if want <= set((robot_table.get(s) or {}).get("caps") or ())]
+
+
+def _bucket(stage):
+    """명령의 --imgsz 로 모델 자원표의 크기 구간을 고른다 — 480 이하는 s(기기 기본 입력), 그 위는 m"""
+    cmd = [str(x) for x in stage.get("command") or ()]
+    for i, x in enumerate(cmd[:-1]):
+        if x == "--imgsz":
+            try:
+                return "s" if float(cmd[i + 1]) <= 480 else "m"
+            except ValueError:
+                break
+    return "s"
+
+
+def model_footprint(models, key, bucket="s"):
+    """모델 하나의 (메모리 MB, CPU m, 근거) — 레지스트리 models.<키> 에서.
+
+    메모리  기본 입력(s)이면 mem_mb → 없으면 bench.rss_mb.s. 다른 구간이면 bench.rss_mb.<구간> → 없으면 mem_mb.
+    CPU     models.<키>.cpu_m 이 있을 때만 (없으면 None — 부르는 쪽이 계약값을 쓴다)
+    근거    "mem_mb" | "bench.rss_mb.<구간>" | None(메모리를 모름)"""
+    m = (models or {}).get(key) or {}
+    bench = m.get("bench") if isinstance(m.get("bench"), dict) else {}
+    rss = bench.get("rss_mb") if isinstance(bench.get("rss_mb"), dict) else {}
+    order = [("mem_mb", m.get("mem_mb")), ("bench.rss_mb.%s" % bucket, rss.get(bucket))]
+    if bucket != "s":
+        order.reverse()
+    mem, basis = None, None
+    for name, v in order:
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            mem, basis = float(v), name
+            break
+    cpu = m.get("cpu_m")
+    cpu = float(cpu) if isinstance(cpu, (int, float)) and not isinstance(cpu, bool) and cpu > 0 else None
+    return mem, cpu, basis
+
+
+def size_stage(stage, picks, models, factor=MODEL_MEM_FACTOR):
+    """기기 단계의 요청량을 **그 단계 슬롯에 고른 모델**로 다시 센다 → 새 단계 사전 (원본은 건드리지 않는다).
+
+    mem_mb  고른 모델들(한 프로세스에 함께 올라간다)의 메모리 합 × factor. 하나라도 모르면 계약의 고정값
+    cpu_m   모델에 cpu_m 이 있으면 그중 큰 것, 없으면 계약값
+    request_basis (칸 추가) — {model, models, basis, factor, model_mem_mb, declared: {cpu_m, mem_mb}}
+      basis  "model"(모델 메모리 × 배수) | "declared"(계약 고정값 — 모델을 고르지 않았거나 모델 메모리를 모름)
+    서버 단계 · 슬롯이 없는 단계는 그대로 돌려준다 (서버 모델의 몫은 GPU 쪽 셈이다)."""
+    if stage.get("stage") != "device" or not stage.get("slots"):
+        return stage
+    keys = []
+    for role in [s["role"] for s in stage["slots"]]:
+        v = (picks or {}).get(role)
+        for k in (v if isinstance(v, list) else ([] if _empty(v) else [v])):
+            if k not in keys:
+                keys.append(str(k))
+    declared = {"cpu_m": stage.get("cpu_m"), "mem_mb": stage.get("mem_mb")}
+    bucket = _bucket(stage)
+    rows = {k: model_footprint(models, k, bucket) for k in keys}
+    basis = {"model": keys[0] if len(keys) == 1 else None, "models": keys, "basis": "declared",
+             "factor": factor, "declared": declared}
+    out = dict(stage)
+    if keys and all(r[0] is not None for r in rows.values()):
+        raw = sum(r[0] for r in rows.values())
+        out["mem_mb"] = int(math.ceil(raw * factor))
+        basis.update(basis="model", model_mem_mb=round(raw, 1),
+                     mem_from={k: r[2] for k, r in rows.items()})
+        cpus = [r[1] for r in rows.values() if r[1] is not None]
+        if cpus:
+            out["cpu_m"] = int(max(cpus))
+            basis["cpu_from"] = "model"
+    elif keys:
+        basis["why"] = "모델 메모리를 모름 (%s) — 계약 고정값" % ", ".join(k for k, r in rows.items() if r[0] is None)
+    else:
+        basis["why"] = "슬롯에 고른 모델이 없음 — 계약 고정값"
+    out["request_basis"] = basis
+    return out
+
+
 def as_cpu_task(stage, measured=None):
     """단계 → placement.place_cpu 가 받는 작업 사전 (옛 cpu_tasks 와 같은 칸 이름 · 같은 뜻).
 
@@ -580,6 +784,8 @@ def as_cpu_task(stage, measured=None):
             "roles": list(stage["roles"]), "placement": stage["placement"],
             "frame_kb": stage["frame_kb"], "fps": stage["fps"], "proc_ms": stage["proc_ms"],
             "image": stage["image"], "command": stage["command"], "local_command": stage["local_command"]}
+    if stage.get("extension"):
+        task["extension"] = True
     if stage.get("note"):
         task["note"] = stage["note"]
     if stage.get("env"):

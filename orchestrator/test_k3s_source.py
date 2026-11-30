@@ -26,7 +26,7 @@ def fake(monkeypatch, nodes, metrics):
             return {"items": nodes}
         return {"items": metrics}
     monkeypatch.setattr(ks, "kubectl_json", kj)
-    monkeypatch.setattr(ks, "local_ts_ip", lambda: "100.125.104.23")
+    monkeypatch.setattr(ks, "local_ts_ip", lambda: "100.64.0.1")
     monkeypatch.setattr(ks, "local_node_names", lambda: {"book-test-host"})   # 시험 기기 이름에 기대지 않는다
 
 
@@ -36,8 +36,8 @@ def test_units():
 
 
 def test_read_skips_local_marks_stale_and_converts(monkeypatch):
-    fake(monkeypatch, [node("wsl", "100.125.104.23", role="gpu"), node("pi7", "100.72.109.9"),
-                       node("pi1", "100.83.132.16", ready=False)],
+    fake(monkeypatch, [node("wsl", "100.64.0.1", role="gpu"), node("pi7", "100.64.0.7"),
+                       node("pi1", "100.64.0.11", ready=False)],
          [metric("pi7", 20), metric("pi1", 20)])
     src = ks.K3sNodeSource(probe_net=False, clock=lambda: NOW)
     rows = {r["name"]: r for r in src._read()}
@@ -49,14 +49,14 @@ def test_read_skips_local_marks_stale_and_converts(monkeypatch):
 
 
 def test_old_or_missing_metrics_are_stale(monkeypatch):
-    fake(monkeypatch, [node("pi7", "100.72.109.9"), node("pi6", "100.76.251.100", role="sensor")],
+    fake(monkeypatch, [node("pi7", "100.64.0.7"), node("pi6", "100.64.0.6", role="sensor")],
          [metric("pi7", ks.STALE_S + 5)])
     rows = {r["name"]: r for r in ks.K3sNodeSource(probe_net=False, clock=lambda: NOW)._read()}
     assert rows["pi7"]["stale"] and rows["pi6"]["stale"] and rows["pi6"]["cpu_pct"] is None
 
 
 def test_nodes_attach_service_share_and_net(monkeypatch):
-    fake(monkeypatch, [node("pi7", "100.72.109.9")], [metric("pi7", 10)])
+    fake(monkeypatch, [node("pi7", "100.64.0.7")], [metric("pi7", 10)])
 
     class Mem:
         def node(self, name):
@@ -70,7 +70,7 @@ def test_nodes_attach_service_share_and_net(monkeypatch):
 
 
 def test_robot_without_memory_is_unmeasured(monkeypatch):
-    fake(monkeypatch, [node("pi7", "100.72.109.9")], [metric("pi7", 10)])
+    fake(monkeypatch, [node("pi7", "100.64.0.7")], [metric("pi7", 10)])
     n = ks.K3sNodeSource(memory=None, probe_net=False, clock=lambda: NOW).nodes()[0]
     assert n["service"]["active_measured"] is False
 
@@ -78,7 +78,7 @@ def test_robot_without_memory_is_unmeasured(monkeypatch):
 # ---------------------------------------------------------------- 노드 특성 · 온도 (2026-11-25)
 def pi6_node():
     """cluster_up.sh caps 가 올린 모양 — 가속기만 라벨(값 규칙), 기기 이름 · 센서 · 온도는 애너테이션."""
-    n = node("pi6", "100.76.251.100", role="sensor")
+    n = node("pi6", "100.64.0.6", role="sensor")
     n["metadata"]["labels"]["ds.accel"] = "none"
     n["metadata"]["annotations"] = {"ds.model": "Raspberry Pi 5 Model B Rev 1.0", "ds.sensors": "i2c",
                                     "ds.thermal/temp_c": "55.4", "ds.thermal/throttled": "0x0"}
@@ -96,7 +96,7 @@ def test_caps_and_thermal_ride_along_in_samples(monkeypatch):
 
 
 def test_caps_labels_and_missing_values_stay_none(monkeypatch):
-    n = node("pi7", "100.72.109.9")                                     # 라벨 · 애너테이션 아직 없음
+    n = node("pi7", "100.64.0.7")                                     # 라벨 · 애너테이션 아직 없음
     hand = node("pi13", "100.0.0.13", role="small")
     hand["metadata"]["labels"].update({"ds.sensors": "i2c", "ds.accel": "npu",
                                        "ds.model": "손으로-붙인-이름", "ds.cores_reserved": "1"})
@@ -168,7 +168,7 @@ def fake_kubectl(monkeypatch, missing=(), calls=None):
             return {"kind": "PriorityClass"}
         return {"items": []}
     monkeypatch.setattr(ks, "kubectl_json", kj)
-    monkeypatch.setattr(ks, "local_ts_ip", lambda: "100.125.104.23")
+    monkeypatch.setattr(ks, "local_ts_ip", lambda: "100.64.0.1")
 
 
 def test_check_reports_missing_priorityclass_as_caps(monkeypatch):
@@ -209,25 +209,25 @@ def test_scripts_apply_and_check_the_folder():
 def test_measure_net_status(monkeypatch):
     monkeypatch.setattr(ks, "tailscale_ping", lambda ip: (6.0, False))
     monkeypatch.setattr(ks, "local_ts_ip", lambda: None)
-    r = ks.K3sNodeSource(probe_net=False).measure_net("pi7", "100.72.109.9")
+    r = ks.K3sNodeSource(probe_net=False).measure_net("pi7", "100.64.0.7")
     assert r["net_status"] == "unsupported" and r["bw_mbps"] is None and "테일넷" in r["error"]
-    monkeypatch.setattr(ks, "local_ts_ip", lambda: "100.125.104.23")
+    monkeypatch.setattr(ks, "local_ts_ip", lambda: "100.64.0.1")
     monkeypatch.setattr(ks, "bandwidth_probe_ex", lambda node, ip: (None, "측정 파드 거절: no PriorityClass"))
-    r = ks.K3sNodeSource(probe_net=False).measure_net("pi7", "100.72.109.9")
+    r = ks.K3sNodeSource(probe_net=False).measure_net("pi7", "100.64.0.7")
     assert r["net_status"] == "failed" and "PriorityClass" in r["error"] and r["latency_ms"] == 6.0
     monkeypatch.setattr(ks, "bandwidth_probe_ex", lambda node, ip: (82.0, None))
-    r = ks.K3sNodeSource(probe_net=False).measure_net("pi7", "100.72.109.9")
+    r = ks.K3sNodeSource(probe_net=False).measure_net("pi7", "100.64.0.7")
     assert r["net_status"] == "ok" and r["bw_mbps"] == 82.0
 
 
 def test_want_net_thread_failure_is_reported_as_failed(monkeypatch):
-    monkeypatch.setattr(ks, "local_ts_ip", lambda: "100.125.104.23")
+    monkeypatch.setattr(ks, "local_ts_ip", lambda: "100.64.0.1")
     src = ks.K3sNodeSource(probe_net=True)
 
     def boom(node, ip):
         raise OSError("tailscale 없음")
     src.measure_net = boom
-    src.want_net("pi7", "100.72.109.9")
+    src.want_net("pi7", "100.64.0.7")
     for _ in range(100):
         if src.net_pending:
             break
@@ -239,23 +239,23 @@ def test_want_net_thread_failure_is_reported_as_failed(monkeypatch):
 # ---------------------------------------------------------------- 로컬 노드 가려내기 (M11 R5)
 def test_local_by_name_when_ip_differs(monkeypatch):
     # 검토 기기: InternalIP 172.28.x (테일넷 아님) · k3s 노드 이름 == probe.node_name()
-    fake(monkeypatch, [node("desktop-0ib285f", "172.28.32.223", role="gpu"), node("pi7", "100.72.109.9")], [])
-    monkeypatch.setattr(ks, "local_ts_ip", lambda: "100.83.37.9")
-    src = ks.K3sNodeSource(probe_net=False, clock=lambda: NOW, local_names={"desktop-0ib285f"})
+    fake(monkeypatch, [node("gpu-desktop", "172.28.32.223", role="gpu"), node("pi7", "100.64.0.7")], [])
+    monkeypatch.setattr(ks, "local_ts_ip", lambda: "100.64.0.9")
+    src = ks.K3sNodeSource(probe_net=False, clock=lambda: NOW, local_names={"gpu-desktop"})
     assert [r["name"] for r in src._read()] == ["pi7"]
 
 
 def test_local_by_ip_when_name_differs(monkeypatch):
-    # 작업 기기: InternalIP == 테일넷 주소 · 이름은 book-4vg1edpvi5-wsl (probe 는 book-4vg1edpvi5)
-    fake(monkeypatch, [node("book-4vg1edpvi5-wsl", "100.125.104.23", role="gpu"), node("pi7", "100.72.109.9")], [])
-    src = ks.K3sNodeSource(probe_net=False, clock=lambda: NOW, local_names={"book-4vg1edpvi5"})
+    # 작업 기기: InternalIP == 테일넷 주소 · 이름은 gpu-laptop-wsl (probe 는 gpu-laptop)
+    fake(monkeypatch, [node("gpu-laptop-wsl", "100.64.0.1", role="gpu"), node("pi7", "100.64.0.7")], [])
+    src = ks.K3sNodeSource(probe_net=False, clock=lambda: NOW, local_names={"gpu-laptop"})
     assert [r["name"] for r in src._read()] == ["pi7"]
 
 
 def test_local_by_explicit_env(monkeypatch):
     # IP 도 이름도 안 맞는 설치 — DS_K3S_LOCAL_NODE 로 직접 지정
     real = ks.local_node_names
-    fake(monkeypatch, [node("gpu-box", "10.0.0.5", role="gpu"), node("pi7", "100.72.109.9")], [])
+    fake(monkeypatch, [node("gpu-box", "10.0.0.5", role="gpu"), node("pi7", "100.64.0.7")], [])
     monkeypatch.setattr(ks, "local_node_names", real)                  # 이 시험은 진짜 이름 모으기를 쓴다
     monkeypatch.setattr(ks.socket, "gethostname", lambda: "Some-Host")
     monkeypatch.delenv("DS_NODE_NAME", raising=False)
@@ -269,8 +269,8 @@ def test_local_by_explicit_env(monkeypatch):
 
 
 def test_local_names_include_hostname_and_probe(monkeypatch):
-    monkeypatch.setattr(ks.socket, "gethostname", lambda: "Book-4VG1EDPVI5")
+    monkeypatch.setattr(ks.socket, "gethostname", lambda: "GPU-Laptop")
     monkeypatch.delenv("DS_NODE_NAME", raising=False)
     monkeypatch.setenv("DS_K3S_LOCAL_NODE", "a, b")
     names = ks.local_node_names()
-    assert {"book-4vg1edpvi5", "Book-4VG1EDPVI5", "a", "b"} <= names
+    assert {"gpu-laptop", "GPU-Laptop", "a", "b"} <= names

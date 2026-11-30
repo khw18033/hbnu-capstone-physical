@@ -107,7 +107,7 @@ def machine(probe_gpus=None):
         out["gpu_mem_gb"] = round(float(gs[0].get("mem_total_mb") or 0) / 1024.0, 1)
     elif shutil.which("nvidia-smi") is None:
         # 컨테이너 안에서는 nvidia-smi 가 없다고 GPU 가 없는 것이 아니다 — 그 컨테이너에 안 넣었을 뿐이다.
-        # 모름과 없음을 가른다(ds-core 에는 일부러 넣지 않는다 — Docker 계획 §5)
+        # 모름과 없음을 가른다(ds-core 에는 일부러 넣지 않는다)
         out["gpu"] = None if out["container"] else False
     ver = _run(["docker", "version", "--format", "{{.Server.Version}}"])
     out["docker"] = ver or (False if shutil.which("docker") is None else None)

@@ -1,243 +1,514 @@
-# 피지컬팀 MK2 — 데이터 스트림(Data_stream)
+# Physical-Project-mk2: Data stream
 
-로봇 · 드론 · 360° 카메라 · 카메라 파이에서 **영상과 상태를 받아 Redis 로 흘리고 디스크에 저장**하는 데이터 서버다.
-받은 프레임에 **비전 모델**(검출 · 지정 클래스 탐지 · 깊이 · 추적)을 돌리는 추론기와,
-여러 기기에 비전 작업을 나눠 놓는 **자원 오케스트레이터 · 런처**도 들어 있다.
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-```
-파이 · 드론 · 360 카메라 ──► server_stream_multi_source.py ──► Redis 스트림(:6380) ──► vision/vision_infer.py
-  (MJPEG · 업로드 · MQTT)        소스마다 HTTP 포트(10001~)        camera_stream:<소스>       결과 · 오버레이
-                                 └─► stream_data/ 저장              state_stream:<소스>
-                                                                                     ▲
-                          런처(Windows · 웹) ──► 원하는 상태 ──► 감독자(ds_resources) ┘ 프로세스 띄우기 · 배치
-```
+[한국어](README.ko.md)
 
----
+[Installing](#installing) • [Quick Start](#quick-start) • [Using the launcher](#using-the-launcher) • [Third-party sources](#third-party-sources) • [Extending](#extending) • [Troubleshooting](#troubleshooting) • [Ports](#ports) • [Security](#security) • [Gallery](#gallery)
 
-## 폴더 구성
+[![Data stream](docs/assets/readme-hero.jpg)](docs/assets/readme-hero.jpg)
 
-| 경로 | 내용 |
-|---|---|
-| `server_stream_multi_source.py` | 데이터 서버 — 소스별 영상 · 상태 받기, Redis 스트림, 저장, `/frame` · `/stream` · `/state` · `/health`, 스캔 탐지 창구 `/scan/*` |
-| `scan_desk.py` | 스캔 탐지 창구(장치를 45° 씩 돌리며 판정 · 방위 · 거리) |
-| `vision/` | 비전 추론 `vision_infer.py`, 모델 실행기 `runners/`, 탐지 대상 · 근거 `assets/` · `cue_catalog.py`, 모델 목록 `model_registry.yaml`, 설정 `vision_config.yaml` |
-| `ds_resources/` | 자원 오케스트레이터 — 배치(`placement.py`) · 감독자(`supervisor.py`) · 작업 그래프 · GPU 실행기 · 웹 런처(`weblauncher/`) · CLI |
-| `orchestrator/` | K3s 연동(클러스터 구성 스크립트 · PriorityClass · 실행기) |
-| `e2p/` | 360° 파노라마를 원근 사진으로 자르기(`slice360_live.py`) · 각도 고르기 |
-| `360camera_work/` | 360 카메라 노트북 → 데이터 서버 업로드 |
-| `picam_work/` · `realsense_work/` | 카메라 파이(모듈 카메라 · RealSense) MJPEG 송출기와 systemd 유닛 |
-| `tools/` | Windows 런처(`launcher/`), 가중치 받기(`fetch_models.py`), 파이 없이 시험(`replay_source.py`), 소스 추가 · 점검, 실행 · 정지 스크립트 |
-| `docker/` · `compose.yaml` · `compose.k3s.yaml` | 컨테이너 이미지와 compose 구성 (`docker/README.md`) |
-| `config/` | 기기마다 다른 설정. 견본(`hosts.example.json`)만 저장소에 있다 |
-| `requirements/` | 층별 의존성 — `core` · `vision-gpu` · `vision-cpu` · `dev` |
+## Introduction
 
-`unidepth_dual_yolo.py` · `unidepth_dual_yolo_config.yaml` 은 데이터 스트림과 무관한 별도 스크립트다.
+The data stream is the data part of Physical-Project-mk2. It receives video
+and state from robots, drones, 360-degree cameras and Raspberry Pi cameras,
+stores them, and runs vision models on the video. Everything it receives is
+also published as Redis streams, which the operator console and the other
+parts read as they are.
 
----
+Vision work is not piled onto one machine. A resource orchestrator places
+each task by the free resources of the GPU laptop and the Raspberry Pis, by
+where the cameras are attached and by temperature. The Pi that owns a camera
+runs the light detection first and only the heavy checks go to the GPU. The
+Pi-side tasks are started through k3s.
 
-## 실행 환경
-
-- **Linux(WSL2 Ubuntu 포함)에서만 돈다.** 파일 잠금(fcntl) · `/proc` · `setsid` · 셸 스크립트 · `nvidia-smi` 에 기댄다.
-  Windows 바로가기는 WSL 을 부르는 얇은 조각이다.
-- Python 3.14 에서 `requirements.txt` 전체 설치를 확인했다.
-- GPU 비전에는 NVIDIA GPU 와 CUDA 가 필요하다(WSL2 의 CUDA 를 그대로 쓴다). GPU 없이도 데이터 서버 · 저장 · Redis · 웹 런처는 된다.
-- 기기들은 같은 Tailscale tailnet 에 있어야 한다.
-
----
-
-## 설치
-
-### 1. 패키지 · 저장소
-
-```bash
-sudo apt update
-sudo apt install -y git python3 python3-venv python3-dev build-essential redis-server curl rsync
-
-git clone -b Data_stream https://github.com/khw18033/hbnu-capstone-physical.git ~/data_stream
-cd ~/data_stream
-```
-
-### 2. 파이썬 가상환경
-
-```bash
-python3 -m venv venv
-source venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements.txt        # = requirements/vision-gpu.txt (torch CUDA 판 포함, 10분 이상)
-```
-
-GPU 비전이 필요 없으면 `requirements/core.txt`(데이터 서버 · 스캔 창구 · 360 슬라이스)나
-`requirements/vision-cpu.txt`(CPU 비전 조각)만 깔아도 된다. 시험을 돌리려면 `requirements/dev.txt` 를 더한다.
-
-### 3. 모델 가중치 · 외부 코드
-
-`models/` · `external/` 은 용량 때문에 저장소에 없다. `vision/model_registry.yaml` 에 적힌 출처에서 받고 해시로 검증한다.
-
-```bash
-venv/bin/python tools/fetch_models.py --models yoloe river        # 고른 기능에 필요한 것만
-venv/bin/python tools/fetch_models.py --all                       # 전부
-venv/bin/python tools/fetch_models.py --check --all               # 받지 않고 검증만
-```
-
-### 4. 기기 주소
-
-```bash
-cp config/hosts.example.json config/hosts.json      # 각 소스의 tailnet 주소를 채운다
-```
-
-우선순위는 명령행(`--robot1 <주소>` 등) > 환경변수 `PD_HOST_<소스>` > `config/hosts.json` 순이다.
-
-### 5. Redis (포트 6380)
-
-데이터 서버 · 비전 · 감독자가 쓰는 Redis 는 6380 이다. 다른 기기가 구독하려면 tailnet 주소에도 바인드한다.
-
-```bash
-redis-server --port 6380 --bind "127.0.0.1 $(tailscale ip -4 | head -1)" --protected-mode no --save "" --appendonly no
-redis-cli -p 6380 ping      # PONG
-```
-
-WSL 이 켜질 때 자동으로 띄우려면 위 명령을 사용자 systemd 서비스로 등록한다.
-Redis 가 꺼져 있어도 데이터 서버는 멈추지 않지만, 그때는 파일로만 저장하고 비전 live 모드가 돌지 않는다.
-
----
-
-## 실행
-
-모든 명령은 저장소 루트에서 `source venv/bin/activate` 한 뒤 실행한다.
-
-### 데이터 서버
-
-```bash
-python server_stream_multi_source.py                     # 전체 소스
-python server_stream_multi_source.py --on drone robot1   # 골라 켜기
-```
-
-10초마다 소스별 수신 속도가 찍힌다. 브라우저로 `http://localhost:<포트>/` 를 열면 영상과 비전 결과를 볼 수 있다.
-
-| 포트 | 소스 | 받는 것 |
-|---|---|---|
-| 10001 | cam360 | 360 노트북 업로드 `/upload_pano` + 상태 `/state` (GPS · 배터리 · 온도) |
-| 10002 | drone | 드론 파이 프레임 + MQTT |
-| 10003 | robot1 | Go1 파이 MJPEG + MQTT |
-| 10004 | ep-001 | RoboMaster EP 파이 H.264 웹소켓 + MQTT |
-| 10005 | realsense | RealSense 파이 MJPEG (컬러) |
-| 10006 | cam360_slice | `e2p/slice360_live.py` 가 자른 360 원근 사진 |
-| 10007 | a2 | Unitree A2 파이 MJPEG + MQTT |
-| 10008 · 10009 · 10011 | pi11 · pi12 · pi13 | 모듈 카메라 파이 MJPEG (10010 은 비워 둔다) |
-| 10012 | drone2 | 둘째 드론 프레임 + MQTT |
-| 10013~ | 더한 소스 | `tools/source_add.py` 로 넣은 소스 |
-
-포트마다 같은 창구를 쓴다.
-
-| 창구 | 내용 |
-|---|---|
-| `/frame?since=<번호>` | 최신 JPEG + 헤더 `X-State`(상태 JSON) · `X-Frame-N`. `&format=json` 이면 JSON 하나 |
-| `/stream` | MJPEG (`<img src>` 에 그대로) |
-| `/state` | 최신 상태 JSON |
-| `/health` | 서버 상태 |
-| Redis | `camera_stream:<소스>` (영상) · `state_stream:<소스>` (상태) |
-
-### 비전 추론
-
-```bash
-python vision/vision_infer.py                                         # live · 전체 기기 · yoloe
-python vision/vision_infer.py --devices drone --models yoloe unidepth # 기기 · 모델 고르기
-python vision/vision_infer.py --models targeted --target person --target chair
-python vision/vision_infer.py --list                                  # 기기 · 실행 폴더 · 프레임 수
-python vision/vision_infer.py --catalog                               # 고를 수 있는 대상 · 근거
-```
-
-- 모델: `yoloe`(검출) · `river`(하천 위험물) · `targeted`(지정 클래스 탐지) · `unidepth` · `moge2_aerial`(깊이).
-- 결과 화면: `http://localhost:<포트>/vision/view?model=targeted`
-- 탐지 대상은 `vision/assets/targets/<이름>.json` 을 더하면 목록에 뜬다. 목록에 없는 이름은 제로샷으로 찾는다.
-
-### 런처
-
-**웹 런처**는 원하는 상태만 쓰고, 실제로 프로세스를 띄우는 것은 **감독자**다. 둘 다 띄운다.
-
-```bash
-python -m ds_resources.supervisor --role all
-python -m ds_resources.weblauncher --port 10080        # 브라우저로 http://localhost:10080/
-```
-
-웹 런처에는 인증이 없다. 기본은 127.0.0.1 에만 열고, `--host 0.0.0.0` 은 믿는 망(tailnet)에서만 쓴다.
-다른 이름으로 열려면 `DS_WEB_ALLOWED_HOSTS` 에 그 호스트 이름을 넣는다.
-
-**Windows 바탕화면 런처**(WSL 을 부르는 WinForms 창)는 PowerShell 에서 설치한다.
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\launcher\install_desktop.ps1
-```
-
-바탕화면에 「데이터 스트림 실행」 · 「데이터 스트림 웹 런처」가 생긴다.
-런처에서 소스 → 기능 → 지정 클래스 → 오버레이 → 배치 순서로 고르고 실행한다. 실행 중에 바꾼 것은 1초 뒤 반영된다.
-창을 손으로 다루려면 `tools/ds_status.sh`(목록) · `tools/ds_stop.sh <이름>`(정지)를 쓴다.
-
-### 360 카메라 · 슬라이스
-
-```bash
-# 360 카메라 Wi-Fi 에 붙은 노트북에서 (requests · opencv-python 필요)
-python 360camera_work/stream_to_server.py --upload http://<데이터 서버 주소>:10001/upload_pano
-
-# 데이터 서버 노트북에서 — 파노라마를 정한 방향으로 잘라 10006 으로 낸다
-python e2p/sweep_latest.py --v 0 -15 -30          # 각도 고르기 (15° 간격 24장)
-python e2p/slice360_live.py --u 150 --v -35       # 실시간 슬라이스
-python e2p/slice360_live.py --set 165 -35         # 돌고 있는 것의 각도 바꾸기
-```
-
-### 카메라 파이 송출기
-
-모듈 카메라 파이는 `picam_work/`, RealSense 파이는 `realsense_work/` 의 스크립트와 systemd 유닛을 쓴다.
-설치와 고장 증상표는 각 폴더의 README 에 있다.
-
----
-
-## 저장 구조
+The data stream is a framework. The models and algorithms behind detection,
+depth, tracking, path suggestion and the 3D map are all third-party open
+source; the data stream did not develop them
+([Third-party sources](#third-party-sources)). What the data stream provides
+is the frame around them: intake, storage, placement, execution and
+extension. The performance of third-party models and features is not
+guaranteed. The installer does not recommend models: for each feature it lists
+the models that can fill it, with their licenses and original distributors,
+and downloads only the models the user accepts, from those distributors.
 
 ```
-stream_data/<소스>/<실행 시작 YYYYMMDD_HHMMSS>/
-├── frames/000000001.jpg …   받은 영상 (JPEG 그대로)
-├── frames.jsonl             영상 메타 — 한 장 = 한 줄
-├── states.jsonl             상태 — 한 건 = 한 줄
-└── vision/<모델>/            비전 결과 (results.jsonl · overlay/ · depth/)
+Pis, drones, 360 camera ──► server_stream_multi_source.py ──► Redis streams (:6380) ──► vision (GPU laptop)
+  (MJPEG, upload, MQTT)       one HTTP port per source (10001+)   camera_stream:<source>    results, overlays
+                              └─► stored in stream_data/          state_stream:<source>         ▲
+                                                                                                │
+                Launcher (Windows, web) ──► resource orchestrator (ds_resources) ──► k3s ──► Pi device stages
 ```
 
-실행할 때마다 새 폴더가 생기고, 지우거나 덮어쓰지 않는다. 저장 위치는 `--save` 로 바꾼다.
+## Features
 
----
+- **Video and state intake.** Video (MJPEG, upload, H.264) and state (MQTT,
+  HTTP) from robots, drones, 360 cameras and camera Pis are received per source,
+  stored on disk and published as Redis streams. 360 panoramas are also cut into
+  perspective views and published separately.
+- **Work spread over many devices.** Features are split into device and
+  server stages and placed by free resources, camera location and temperature.
+  Features that do the same work run it once and share the result. When a
+  device goes off, its work moves to another one. Pi-side work runs on k3s.
+- **Vision with third-party models.** Object detection, open-vocabulary
+  detection (find by name), target verification (several cues, with
+  distance), river debris detection, depth estimation, tracking and
+  re-identification. Each feature uses third-party models chosen from the
+  registry (`vision/model_registry.yaml`).
+- **An installer that asks what to install.** The Windows, WSL and Linux
+  installers install the base features first, then ask which features and
+  models to use, and say what else a feature needs (a GPU, a cluster). Models
+  are downloaded from their original distributors after the user accepts the
+  license.
+- **External feature packs.** Third-party open source is added with one
+  manifest, then checked, installed, tested and registered from the launcher.
+  The check shows the license kind; which license to accept is the user's
+  choice.
+- **Path suggestion.** When an external feature pack (TwinLiteNet+,
+  CityWalker) finds the drivable floor in a robot's camera image, the area is
+  painted and the moves to follow it are written in the robot's common command
+  protocol next to the image. Nothing is sent to the robot.
+- **Digital twin map.** One fixed camera builds a 3D map of the room, shown
+  live in its own window. A RealSense uses its own depth; a 360 camera uses a
+  depth model (Depth Anything 3). As an experiment, feature matching (ALIKED,
+  LightGlue) aligns a robot's camera images to the map and shows the robot's
+  position and path on it.
+- **Launchers.** A Windows launcher and a web launcher with views for
+  sources, features, overlays, placement, the builder (the whole graph), run
+  status, tasks and extensions.
 
-## 파이 없이 시험
+## Repository layout
 
-녹화본을 지금 시각으로 다시 흘려 살아 있는 소스처럼 만든다.
+| Path | Contents |
+|------|----------|
+| [`server_stream_multi_source.py`](server_stream_multi_source.py) | Data server: video and state per source, Redis streams, storage, `/frame` `/stream` `/state` `/health`, scan desk `/scan/*` |
+| [`vision/`](vision/) | Vision inference `vision_infer.py`, model runners `runners/`, model registry `model_registry.yaml`, detection targets and cues `assets/` |
+| [`ds_resources/`](ds_resources/) | Resource orchestrator: placement, supervisor, work graph, GPU executor, external feature packs, path suggestion (`nav.py`), digital twin (`twin/`), web launcher (`weblauncher/`), CLI |
+| [`orchestrator/`](orchestrator/) | k3s integration: cluster scripts, PriorityClasses, pod executor |
+| [`extensions/`](extensions/) | Example external feature packs and a template (`_template/`). Their code and weights are fetched from the original distributors at install time |
+| [`install/`](install/) | Installers `install.cmd` (Windows), `install.sh` (Linux, WSL) |
+| [`tools/`](tools/) | Windows launcher (`launcher/`), feature and model selection (`setup_select.py`), weight download (`fetch_models.py`), replay from recordings (`replay_source.py`), source add and probe |
+| [`e2p/`](e2p/) | Cutting 360-degree panoramas into perspective views |
+| [`360camera_work/`](360camera_work/), [`picam_work/`](picam_work/), [`realsense_work/`](realsense_work/) | Camera senders (360 camera upload, camera module and RealSense MJPEG) and systemd units |
+| [`docker/`](docker/), `compose.yaml`, `compose.k3s.yaml` | Container images and Compose files |
+| [`config/`](config/) | Per-device settings. Only examples (`*.example.*`) are committed |
+| [`requirements/`](requirements/) | Layered dependencies: `core`, `vision-cpu`, `vision-gpu`, `twin-viewer`, `dev` |
+| [`docs/`](docs/) | Guides (adding a robot, writing a feature pack, the digital twin map, in Korean) and the images in this README |
 
-```bash
-# Redis 로만 — 비전 · 오케스트레이터가 진짜 소스 이름의 스트림을 읽는다
-python tools/replay_source.py --source pi12 --source robot1 --fps 5 --loop --health
+## Installing
 
-# 진짜 데이터 서버를 지나서 — 녹화를 다시 녹화하지 않게 --save 는 임시 폴더로
-python server_stream_multi_source.py --on pi12 robot1 --no-pull --save /tmp/ds_replay --no-resource-record
-python tools/replay_source.py --mode upload --source pi12 --source robot1 --fps 5 --loop
+On Windows, get the repository and double-click `install\install.cmd`. It sets
+up the repository and environment inside WSL and puts a "데이터 스트림 실행"
+(start data stream) shortcut on the desktop.
 
-# 스캔 탐지 한 판 (로봇 없이)
-python tools/scan_smoke.py --target door
+On Linux or in a WSL shell:
+
+```
+git clone -b Data_stream https://github.com/khw18033/hbnu-capstone-physical.git data_stream
+cd data_stream
+bash install/install.sh --check     # show what would be done, change nothing
+bash install/install.sh
 ```
 
-단위 시험은 `pytest` 로 돌린다(`pytest.ini`).
+The installer reads the machine (GPU, Docker, Python, Redis), installs the
+base features (data server, storage, launcher), then asks which features and
+models to use. It installs only the packages those features need and only the
+models the user accepted. The choice is kept in `config/features.json`. A step
+that needs sudo prints the one command to run and stops; run it and start the
+installer again, and finished steps are skipped.
 
----
+To install without questions, pass for example
+`--features object_detect,targeted_detect --accept-licenses`.
+`python tools/setup_select.py --list` only lists the features, models and
+licenses that can be chosen.
 
-## Docker
+Raspberry Pi addresses go in `config/hosts.json` (created from the example on
+first install). Running device stages on the Pis needs a k3s cluster
+([`orchestrator/cluster/`](orchestrator/cluster/)); without one, every task
+runs on this machine.
 
-`core`(데이터 서버 · 감독자 · 웹 런처) · `vision-gpu` · `vision-cpu` 프로필로 나눠 띄운다.
-WSL 안의 docker-ce 를 쓴다(Docker Desktop 은 host 네트워크 제약으로 권하지 않는다). 순서는 [`docker/README.md`](docker/README.md).
+## Dependencies
 
----
+- Linux (including Ubuntu on WSL2). The code relies on file locks, `/proc`,
+  `setsid` and shell scripts; the Windows shortcut only calls into WSL
+- Tested with Python 3.14. The installer starts its own Redis on port 6380
+- GPU vision: an NVIDIA GPU with CUDA (WSL2's CUDA works as is), tested on a
+  6 GB GPU. Without a GPU the data server, storage, launcher and the CPU vision
+  pieces still run
+- All devices on the same Tailscale network
+- Pi device stages: Raspberry Pi 5 or 3 with a k3s agent, and the private
+  registry on this machine (:5000)
+- Digital twin 3D window (optional): `requirements/twin-viewer.txt` in its own
+  venv
 
-## 저장소에 없는 것
+The layered requirement files are in `requirements/`. `core.txt` is enough for
+the data server without a GPU.
 
-| 무엇 | 만드는 법 |
-|---|---|
-| `venv/` | 설치 2단계 |
-| `models/` · `external/` | 설치 3단계 (`tools/fetch_models.py`) |
-| `config/hosts.json` 등 기기별 설정 | 설치 4단계 (견본 복사) |
-| `stream_data/` · 로그 | 실행 중에 생긴다 |
+## Quick Start
+
+On Windows, open "데이터 스트림 실행" on the desktop. The top line is the
+check result. Choose devices on the sources tab and work on the features tab,
+then press "실행" (run).
+
+On Linux or in a WSL shell, use the web launcher or the commands:
+
+```
+./venv/bin/python -m ds_resources.weblauncher            # web launcher at http://127.0.0.1:10080/
+./venv/bin/python server_stream_multi_source.py --on pi12 realsense   # data server only
+./venv/bin/python -m ds_resources.cli plan --sources pi12 realsense --models yoloe   # preview placement only
+```
+
+While running, open `http://127.0.0.1:<port>/` for each source's raw video,
+results and state ([Ports](#ports)). Video and results are stored under
+`stream_data/<source>/<run time>/`.
+
+Without devices, a recording can be replayed through the whole chain:
+
+```
+./venv/bin/python tools/replay_source.py --source pi12 --run latest --fps 5 --loop --as replay-pi12
+```
+
+Tests:
+
+```
+./venv/bin/python -m pytest -m "not vision"   # core only (no GPU, no weights)
+./venv/bin/python -m pytest                   # everything; tests that need weights run after they are downloaded
+```
+
+## Using the launcher
+
+The launcher is used tab by tab from left to right, then "실행" (run). The
+numbers in each picture match the notes below it. The Windows launcher is
+[`tools/launcher/launcher.ps1`](tools/launcher/launcher.ps1) with its view
+parts in [`tools/launcher/parts/`](tools/launcher/parts/); the web launcher is
+[`ds_resources/weblauncher/`](ds_resources/weblauncher/). Both only write the
+desired state; the orchestrator ([`ds_resources/cli.py`](ds_resources/cli.py)
+`run`) starts and stops the actual work. The UI is in Korean with an English
+option at the bottom.
+
+#### 1. Sources: which devices to receive from
+
+<a href="docs/assets/readme-launcher-sources.jpg"><img src="docs/assets/readme-launcher-sources.jpg" width="80%"></a>
+
+1. check line (install and model state, fix with "고치기")
+2. tabs
+3. source checkboxes, only reachable devices can be chosen
+4. 360 camera crop angles
+5. robot camera number
+6. devices with incoming video
+7. recheck links, add a source
+8. why a device is unreachable
+9. start the 360 camera sender
+10. language, previous, next.
+
+Reachability uses the addresses in `config/hosts.json`. A device added with
+"소스 추가" (add source) is kept in `config/sources.json`; no code change.
+
+#### 2. Features: what to run
+
+<a href="docs/assets/readme-launcher-functions.jpg"><img src="docs/assets/readme-launcher-functions.jpg" width="80%"></a>
+
+1. vision on, simple view, legend (● runnable, ◐ defined only, ○ not on this PC)
+2. test detection (run the current settings on a saved frame), add models
+3. feature table: tick a feature, pick its model, tick the sources to run it on
+4. extra features such as re-identification and tracking, clear, estimated GPU
+5. state of the chosen feature
+6. sections (overview, targets, cues, model slots, placement)
+7. whether it can run and how to fix it
+8. sources, models, estimated GPU, stages
+9. shortcuts to sections.
+
+Features and their stages (device and server) are defined under `functions:`
+in [`vision/model_registry.yaml`](vision/model_registry.yaml); the launcher
+draws from that table.
+
+#### 3. Overlay: what to draw on the video
+
+<a href="docs/assets/readme-launcher-overlay.jpg"><img src="docs/assets/readme-launcher-overlay.jpg" width="80%"></a>
+
+1. items to draw per feature, such as open-vocabulary detection (class, confidence, track id, distance, boxes)
+2. items for target detection and when its target cards show
+3. preview
+4. redrawn from saved results, no model call
+5. preview, run for real
+6. detections and time.
+
+Overlay changes apply at once while running.
+
+#### 4. Placement: which device runs what
+
+<a href="docs/assets/readme-launcher-placement.jpg"><img src="docs/assets/readme-launcher-placement.jpg" width="80%"></a>
+
+1. resource-aware placement
+2. automatic or manual
+3. preview placement (computes only)
+4. reload nodes
+5. mode and summary (GPU units, CPU tasks, refused, degraded, waiting)
+6. tasks, requested resources and reasons per device
+7. close.
+
+In manual mode each task gets a device and each device a resource limit.
+
+The same computation from the command line:
+
+```
+./venv/bin/python -m ds_resources.cli plan --sources pi12 pi13 realsense --models yoloe --functions object_detect
+```
+
+The placement rules are in [`ds_resources/placement.py`](ds_resources/placement.py);
+the devices and their roles in [`orchestrator/cluster/nodes.json`](orchestrator/cluster/nodes.json).
+
+#### 5. Run status
+
+<a href="docs/assets/readme-launcher-status.jpg"><img src="docs/assets/readme-launcher-status.jpg" width="80%"></a>
+
+1. orchestrator summary
+2. path suggestion page (`/nav/view` in the browser)
+3. refresh
+4. restart, stop
+5. state, input fps, processed fps, model, where it runs and the last reason per source
+6. GPU and process ids.
+
+Targets, cues and overlays apply at once; changing sources, features or placement shows "적용 대기" (pending apply).
+
+#### 6. Builder: the whole graph
+
+<a href="docs/assets/readme-launcher-builder.jpg"><img src="docs/assets/readme-launcher-builder.jpg" width="80%"></a>
+
+1. summary (sources, features, ready nodes, placed and unplaced stages)
+2. recompute
+3. legend (placed stage solid, unplaced stage red dashed, shared work)
+4. sources
+5. feature cards with the node of each stage
+6. a "!" stage could not go to its own device and another node took it
+7. nodes
+8. details of what was clicked.
+
+#### 7. Extensions and tasks
+
+<a href="docs/assets/readme-launcher-extensions.jpg"><img src="docs/assets/readme-launcher-extensions.jpg" width="80%"></a>
+
+1. add a source
+2. add a model
+3. add a detection target
+4. add an external feature pack
+5. steps (input, check, install, test, register)
+6. check, install, test, register
+7. external features always carry a "no performance guarantee" tag.
+
+The pack check shows the license kind; a pack that is not permissive asks for consent at install. Long jobs such as model downloads and pack installs go to the tasks tab and continue after the launcher is closed.
+
+## Third-party sources
+
+The features of the data stream use the third-party open source below. Models
+and code are not committed; they are downloaded from the original distributors
+at install time. Licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+| Feature | Third-party source used | Repository |
+|---------|-------------------------|------------|
+| Object detection, open-vocabulary detection, segmentation, tracking (BoT-SORT, ByteTrack) | YOLO26, YOLOE, YOLO-World (Ultralytics) | <https://github.com/ultralytics/ultralytics> |
+| Object detection (optional) | RF-DETR (Roboflow) | <https://github.com/roboflow/rf-detr> |
+| Target verification | CLIP (OpenAI), Grounding DINO (IDEA-Research) | <https://github.com/openai/CLIP>, <https://github.com/IDEA-Research/GroundingDINO> |
+| Depth estimation, 360 camera map | Depth Anything 3 (ByteDance Seed), UniDepth | <https://github.com/ByteDance-Seed/Depth-Anything-3>, <https://github.com/lpiccinelli-eth/UniDepth> |
+| River debris detection (aerial depth) | AerialMetric (MoGe-2) | <https://github.com/kuieless/AerialMetric> |
+| Re-identification | LightGlue, SuperPoint (ETH CVG) | <https://github.com/cvg/LightGlue> |
+| Cue explanation (optional) | Qwen3-VL | <https://github.com/QwenLM/Qwen3-VL> |
+| Path suggestion | TwinLiteNet+, CityWalker (external feature packs) | <https://github.com/chequanghuy/TwinLiteNetPlus>, <https://github.com/ai4ce/CityWalker> |
+| Robot localization (experimental) | ALIKED, LightGlue | <https://github.com/Shiaoming/ALIKED>, <https://github.com/cvg/LightGlue> |
+| RealSense depth | Intel RealSense SDK | <https://github.com/IntelRealSense/librealsense> |
+| 3D window | Rerun | <https://github.com/rerun-io/rerun> |
+| Placing Pi work | k3s | <https://github.com/k3s-io/k3s> |
+
+## Extending
+
+Most extensions need only a configuration file or the launcher. Where code
+or configuration changes, it is here.
+
+#### Adding a device (source)
+
+The launcher's add-source card or [`tools/source_add.py`](tools/source_add.py)
+writes `config/sources.json`. The data server adds that file to its default
+table and opens the ports ([`server_stream_multi_source.py`](server_stream_multi_source.py)):
+
+```python
+SOURCES = {"cam360": 10001, "drone": 10002, "robot1": 10003, "ep-001": 10004,
+           "realsense": 10005, "cam360_slice": 10006, "a2": 10007,
+           "pi11": 10008, "pi12": 10009, "pi13": 10011,
+           "drone2": 10012}
+USER_SOURCES = settings.load_user_sources()      # config/sources.json
+for _n, _v in USER_SOURCES.items():
+    SOURCES.setdefault(_n, int(_v["port"]))
+```
+
+#### Adding a moving robot
+
+There is no per-robot code. The generic MQTT adapter
+([`ds_resources/robots/mqtt_command.py`](ds_resources/robots/mqtt_command.py))
+takes a per-robot configuration. Example in
+[`config/robots.example.json`](config/robots.example.json), guide in
+[`docs/로봇_추가_가이드.md`](docs/로봇_추가_가이드.md):
+
+```json
+"ep-001": {
+  "source": "ep-001", "capabilities": ["camera", "locomotion"], "adapter": "mqtt_command",
+  "adapter_args": {"protocol": "physical_mk2", "broker": "@ep-001:1883", "robot_id": "ep-001",
+    "commands": {"move": {"name": "move_forward", "fields": {"distance_m": "dx", "vx": "speed"}},
+                 "turn": {"name": "turn", "fields": {"deg": "-dyaw"}, "min_deg": 5}}},
+  "limits": {"max_step_m": 0.5, "max_turn_deg": 30, "max_speed_mps": 0.15},
+  "armed": false
+}
+```
+
+Only robots with `locomotion` in `capabilities` get path suggestion commands.
+The message layout (protobuf field numbers and so on) is under `_protocols` in
+the same file.
+
+#### Adding a model
+
+Add an entry under `models:` in
+[`vision/model_registry.yaml`](vision/model_registry.yaml) and, if no runner
+fits, one runner in [`vision/runners/`](vision/runners/) (contract:
+[`vision/runners/README.md`](vision/runners/README.md)). With a `source`, the
+installer and [`tools/fetch_models.py`](tools/fetch_models.py) download it from
+the original distributor:
+
+```yaml
+  da3_small_cpu:
+    shown: Depth Anything 3 Small (CPU · 상대)
+    runner: depth_anything_cpu:DepthAnything3SmallCpuRunner   # vision/runners/depth_anything_cpu.py
+    kind: depth
+    provides: [depth_relative]
+    runs_on: [cpu_arm64, cpu_x86]
+    license: Apache-2.0
+    mem_mb: 284
+```
+
+#### External feature packs
+
+Copy [`extensions/_template/`](extensions/_template/) to `extensions/<id>/`
+and fill in `manifest.yaml` and `adapter.py`. A pack runs in its own venv and
+talks only through fixed inputs and outputs (Redis streams)
+([`docs/외부_기능_팩_만들기.md`](docs/외부_기능_팩_만들기.md)):
+
+```python
+class Adapter:                                   # extensions/_template/adapter.py
+    def __init__(self, cfg, pack_dir):
+        self.reach = float(cfg.get("reach", 0.45))
+
+    def step(self, frame_bgr, ctx):              # one frame -> one suggestion
+        h, w = frame_bgr.shape[:2]
+        ...
+        return {"waypoints": None, "image_path": path, "confidence": 0.0}
+
+    def close(self):
+        pass
+```
+
+```
+./venv/bin/python -m ds_resources.extensions check extensions/my_pack     # license kind and fields
+./venv/bin/python -m ds_resources.extensions install my_pack [--accept-license]
+./venv/bin/python -m ds_resources.extensions test my_pack
+./venv/bin/python -m ds_resources.extensions register my_pack             # shows on the features tab
+```
+
+#### Changing the launcher
+
+The views are split into part files
+([`tools/launcher/parts/`](tools/launcher/parts/), loaded in number order) and
+the main script calls them at `Part-Hook "name"` points. Colors come only from
+the `$Theme` tokens in [`05_theme.ps1`](tools/launcher/parts/05_theme.ps1).
+After a change, run the self-test:
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -STA -Command "$env:DS_LAUNCHER_SELFTEST=1; & tools\launcher\launcher.ps1"
+```
+
+#### Digital twin map
+
+Each fixed camera is one provider
+([`ds_resources/twin/providers/`](ds_resources/twin/providers/)) writing the
+same map contract (`twin_stream`)
+([`docs/디지털_트윈_지도.md`](docs/디지털_트윈_지도.md)).
+
+## Troubleshooting
+
+| Symptom | Where to look | What to do |
+|---------|---------------|------------|
+| Check line is orange or red | `./venv/bin/python -m ds_resources.cli preflight --json` | Run `cli fix <id>` with the reported `issues[].id`, or press "고치기" (fix) in the launcher |
+| Source greyed out, unreachable | The reasons on the sources tab, `config/hosts.json` | Device power, Tailscale, address. Does `http://<address>:8090/stream/1` open? |
+| State "입력 대기" (waiting for input) | `frames` in `http://127.0.0.1:<port>/health` | If 0, check the device sender (`picam_work/`, `realsense_work/`) |
+| No vision results | `redis-cli -p 6380 xlen camera_stream:<source>`, `xlen vision_stream:<source>:<model>` | Video but no results: the unit logs in `state/logs/` |
+| Placement "GPU 메모리 부족" (GPU memory) | `refused[].reason` in `cli plan ... --json` | Fewer targets or cues, or turn distance off. Measured GPU use is in `state/resource_memory.json` |
+| Red dashed line or "!" in the builder | Builder details, per-unit `state` in `cli status --json` | Manual placement on another device, or adjust that device's resource limit |
+| Pi tasks do not start | `kubectl get pods -A`, [`orchestrator/cluster/smoke_test.sh`](orchestrator/cluster/smoke_test.sh) | Nodes Ready? Image present in the private registry (:5000)? |
+| External feature pack not running | `state/logs/cpu-<feature>.device@<source>-*.log`, Redis `ext_telemetry:<pack>:<source>` | Run one frame with `extensions test <pack>` |
+| "라이선스 동의가 필요합니다" (license consent needed) | `licenses` in `extensions check <pack> --json` | Check the terms, then `install --accept-license` or the launcher's consent dialog |
+| 3D window does not open | Is there `.venvs/twin/`? | Install `requirements/twin-viewer.txt` separately, or drop `--viewer` to build the map only |
+| Launcher seems stuck | `/tmp/ds_launcher/*.pid`, the last lines of each window (data server, orchestrator) | Reopen the launcher; it picks up what is running |
+
+Orchestrator state and per-unit records are in `state/orchestrator_state.json`,
+events in the Redis stream `orch_stream`. Tests: `./venv/bin/python -m pytest`
+(tests that need weights run after the weights are downloaded).
+
+## Ports
+
+| Port | Service | Used by |
+|------|---------|---------|
+| 10001 to 10012 | Data server, one per source (cam360 10001, drone 10002, robot1 10003, ep-001 10004, realsense 10005, cam360_slice 10006, a2 10007, pi12 10009, pi13 10011, drone2 10012) | device senders, browsers, operator console |
+| 6380 | Redis streams (`camera_stream:*`, `state_stream:*`, results, orchestrator events) | vision, Pi device stages, operator console |
+| 10080 | Web launcher | operators |
+| 5000 | Private container registry | k3s Pi nodes |
+| 9090 | Digital twin web viewer (only with `--web`) | operators |
+
+## Security
+
+The data stream assumes every device is inside a trusted private network
+(Tailscale). Redis on 6380 has no password, so it listens only on loopback and
+the Tailscale interface. The data server ports have no authentication either.
+Do not expose these ports to the internet. The web launcher and the path
+suggestion page check the Host header (loopback, this machine's name,
+`DS_WEB_ALLOWED_HOSTS`). Path suggestion never sends commands to a robot.
+
+## Gallery
+
+#### Digital twin map
+
+*A room map from one RealSense (left: one frame; right: many frames fused) and the live 3D window (Rerun).*
+
+<a href="docs/assets/readme-twin.jpg"><img src="docs/assets/readme-twin.jpg" width="98%"></a>
+
+<a href="docs/assets/readme-twin-viewer.jpg"><img src="docs/assets/readme-twin-viewer.jpg" width="66%"></a>
+
+*A map from one 360 camera (depth: Depth Anything 3).*
+
+<a href="docs/assets/readme-twin-360.jpg"><img src="docs/assets/readme-twin-360.jpg" width="49%"></a>
+
+*Experimental: a RoboMaster EP's positions and path (dots) and viewing directions (arrows) on the 360 camera map, found by
+matching the EP's camera images to the map (ALIKED, LightGlue). Right: the door found in the EP image (yellow box) and the door
+direction predicted from the estimated pose (green line). The direction matches; the position is uncertain along the view.*
+
+<a href="docs/assets/readme-twin-robot.jpg"><img src="docs/assets/readme-twin-robot.jpg" width="98%"></a>
+
+#### Path suggestion
+
+*The drivable area on a RoboMaster EP camera image (TwinLiteNet+ external feature pack) and the moves written in the common protocol. Nothing is sent.*
+
+<a href="docs/assets/readme-path.jpg"><img src="docs/assets/readme-path.jpg" width="66%"></a>
+
+#### Detection with third-party models
+
+*Left: open-vocabulary detection with Ultralytics YOLOE on RealSense video. Right: a scan finding the chosen target (a fire
+extinguisher) from eight directions. The detection models are third-party models.*
+
+<a href="docs/assets/readme-detect.jpg"><img src="docs/assets/readme-detect.jpg" width="49%"></a> <a href="docs/assets/readme-scan.jpg"><img src="docs/assets/readme-scan.jpg" width="49%"></a>
+
+## License
+
+Copyright (c) 2026 Sysailab, Hanbat National University, and Physical-Project-mk2 contributors
+
+Maintainer: @khw18033 (data stream)
+
+License: MIT. The full license text is in [LICENSE](LICENSE). Model weights
+and third-party code are not committed; they are downloaded from their
+original distributors at install time and keep their own licenses; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

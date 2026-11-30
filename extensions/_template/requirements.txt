@@ -1,0 +1,2 @@
+# 팩 전용 환경에 깔 것. inherit_system: true 면 core(numpy · opencv)를 물려받으니 비워 둬도 된다.
+# 물려받지 않으면 적어도: numpy · opencv-python-headless (호스트가 장을 풀 때 쓴다)

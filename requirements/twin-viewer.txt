@@ -1,0 +1,6 @@
+# 디지털 트윈 3D 창 (선택) — ds_resources/twin/viewer.py. core 에는 넣지 않는다.
+# 따로 venv 에 깐다:  python -m venv .venvs/twin && .venvs/twin/bin/pip install -r requirements/twin-viewer.txt
+# 라이선스: rerun-sdk MIT OR Apache-2.0 · pyarrow Apache-2.0 (rerun-sdk 가 끌어온다) · numpy BSD · redis MIT
+rerun-sdk==0.44.0
+numpy==2.5.2
+redis==8.1.0

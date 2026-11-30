@@ -9,3 +9,5 @@
 - 자체 시험(`DS_LAUNCHER_SELFTEST=1`)은 `PartTest-*` 함수의 결과를 JSON 에 싣는다.
 - 설치(`install_desktop.ps1`)가 이 폴더를 `%USERPROFILE%\DataStreamLauncher\parts\` 로 복사한다.
 - 파일은 UTF-8 BOM 으로 저장한다 (Windows PowerShell 5.1 이 한글을 읽게).
+- 새 화면의 색 · 글꼴은 `$script:Theme` (`Th "okFg"` 등 — 값은 `05_theme.ps1` 한 곳에만 정의. 부품 머리에 색 표를 다시 두지 않는다. 옅은 색은 `Theme-Mix "infoFg" 110`) · `$script:UiFont*` 만 쓴다. 상태는 색만이 아니라 기호(● ✓ ! ✕)와 글을 같이.
+- 노드 역할 이름(gpu · robot · sensor · small)은 본문의 `Role-Name` 한 표에서 가져온다 (배치 · 빌더 · 기능 상세 · 배치 미리보기가 같은 말).

@@ -1,0 +1,9 @@
+# citywalker_nav 팩 전용 — manifest python.inherit_system: true 라 data_stream venv 의 것을 그대로 쓴다.
+# 그래서 아래는 모두 주석이다 (ext/1 make_venv 는 주석뿐이면 pip 를 돌리지 않는다 — torch 를 다시 받지 않게).
+# 상속 없이 따로 만들 때 필요한 것 (core requirements 에는 넣지 않는다):
+#   torch>=2.1
+#   torchvision>=0.16
+#   transformers>=4.40
+#   safetensors>=0.4
+#   numpy
+#   opencv-python-headless

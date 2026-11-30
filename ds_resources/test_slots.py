@@ -158,6 +158,7 @@ def _cc():
     return cc
 
 
+@pytest.mark.weights
 def test_resolve_profile_carries_slots_and_aliases_cue_setup():
     cc = _cc()
     prof = {"functions": {"targeted_detect": {"server": {"ovd": ["grounding_dino"], "depth": "unidepth_l"}}},
@@ -180,6 +181,7 @@ def test_resolve_profile_carries_slots_and_aliases_cue_setup():
         cc.resolve_profile({"functions": {"object_detect": {"server": {"model": "river"}}}}, {}, ["yoloe"])
 
 
+@pytest.mark.weights
 def test_old_profiles_still_validate():
     cc = _cc()
     for prof in ({}, {"label": "x", "models": {"yoloe": {"overlay": {"count": True}}}},

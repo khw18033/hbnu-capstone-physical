@@ -1,0 +1,57 @@
+# 외부 기능 팩 — CityWalker (NYU ai4ce, CVPR 2025) 를 nav_suggest(경로 권고) 로 감싼다.
+# 계약: extensions/<id>/manifest.yaml (ext/1 — ds_resources/extensions.py MANIFEST_KEYS 칸만 쓴다).
+# 라이선스 확인 근거 · 거절한 후보(NoMaD) · 원본 · 실측은 pack_info.yaml 에 있다 (files 로 함께 복사된다).
+#
+# 왜 NoMaD 가 아닌가 (2026-11-30 확인):
+#   NoMaD(robodhruv/visualnav-transformer) 코드는 MIT 이지만, 가중치(nomad.pth)는 README 가 가리키는
+#   Google Drive 폴더(gnm.pth · nomad.pth · vint.pth 만 있음)에 라이선스 고지 없이 놓여 있다 — 가중치의 이용 조건이
+#   「확인되지 않음(불명)」이라 계약상 등록 거절 → 대체 후보 CityWalker 로 갔다.
+#   CityWalker 는 코드 저장소(Apache-2.0)의 Releases v1.0 에 가중치를 올렸고, 저자 조직(ai4ce)의 Hugging Face
+#   포트 모델 카드가 「license: apache-2.0 … matching the upstream repository」라고 명시한다.
+
+id: citywalker_nav
+version: 0.1.0
+name:
+  ko: CityWalker 경로 권고 (앞으로)
+  en: CityWalker path suggestion (forward)
+license: Apache-2.0            # 우리가 들고 있는 코드(citywalker_model.py 는 HF 포트의 수정본) — NOTICE 참조
+weights_license: Apache-2.0    # huggingface.co/ai4ce/citywalker 모델 카드 · 원본 GitHub Releases (Apache-2.0 저장소)
+warranty: none
+homepage: https://github.com/ai4ce/CityWalker
+
+source:
+  code: null                   # 원격 코드를 받지 않는다 — 필요한 모델 정의만 citywalker_model.py 로 옮겨 실었다 (Apache-2.0 §4 고지)
+  weights:
+    - hf: ai4ce/citywalker
+      revision: 1b5d169e8eabe4b13e681df30bcbc08b20022a0b   # 고정 판 — weight_url() 이 /resolve/<revision>/ 로 받는다
+      file: model.safetensors
+      size: 833744196
+      sha256: 180913e72708fae8317621d940a236d02caf41f2f0086217530cdde0f19d6538
+
+capability: nav_suggest
+stage: server
+runs_on: [gpu, cpu_x86]
+resources:                     # 실측 2026-11-30 (RTX 4050 Laptop · WSL2) — pack_info.yaml measured
+  gpu_mb: 1000                 # torch 최대 할당 797 MB · 예약 904 MB + CUDA 문맥 여유
+  mem_mb: 2500                 # 최대 RSS 2.4 GB (GPU · CPU 둘 다)
+  cpu_m: 1000                  # GPU 모드 기준. CPU 모드는 코어를 다 쓰고도 약 0.85 s/장
+inputs: [camera]
+outputs: {stream: nav_stream, kind: waypoints}
+entry: "adapter:Adapter"
+python:
+  requirements: requirements.txt   # 주석뿐 — pip 를 돌리지 않는다
+  inherit_system: true             # data_stream venv 의 torch · torchvision · transformers · safetensors · cv2 를 그대로 쓴다
+files: [adapter.py, citywalker_model.py, cw_geometry.py, requirements.txt, LICENSE, NOTICE, pack_info.yaml]
+
+config:                        # Adapter 의 cfg 로 간다 — adapter.py DEFAULTS 와 같다 (빠진 칸은 DEFAULTS)
+  device: auto                 # auto | cuda | cpu
+  fp16: true                   # cuda 일 때 DINOv2 뼈대만
+  context_interval_s: 1.0      # 문맥 장 간격 (원본 target_fps=1)
+  step_m: 0.5                  # 모델 한 걸음 = 몇 m — 가정값
+  goal: {x_m: 5.0, y_m: 0.0}   # 목표 없는 탐색 대신 고정 전방 목표. ctx.goal_xy 로 바꿀 수 있다
+  camera: {projection: pinhole, hfov_deg: 90.0, height_m: 0.30, pitch_deg: 0.0}   # image_path 투영 가정값 (보정 아님)
+
+note: >-
+  성능 보장 없음 — 확장 구조의 범용성을 보이려는 권고 전용 팩(advisory, 로봇을 움직이지 않음).
+  목표 조건형 모델이라 목표 없는 탐색 대신 「앞 5 m」 목표, 주행 기록이 없으면 곧게 걸어왔다고 가정.
+  걸음 길이 · 카메라(높이 · 숙임 · 시야각)는 가정값, confidence 는 고정값. 실내 · 어안 · 낮은 시점은 학습 분포 밖.

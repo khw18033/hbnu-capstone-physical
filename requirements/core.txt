@@ -1,4 +1,4 @@
-# core — 데이터 서버 · Redis 스트림 · 스캔 창구 · 자원 기록/기억 · 오케스트레이터 계획(local) · 360 슬라이스 · 카탈로그 (D2, 2026-11-25)
+# core — 데이터 서버 · Redis 스트림 · 스캔 창구 · 자원 기록/기억 · 오케스트레이터 계획(local) · 360 슬라이스 · 카탈로그
 # GPU · torch · ultralytics · onnxruntime 없이 돈다. 버전은 지금 venv(Python 3.14) 에서 고정한 값.
 #   설치:  pip install -r requirements/core.txt
 #   테스트: pip install -r requirements/core.txt -r requirements/dev.txt && python -m pytest -m "not vision"
