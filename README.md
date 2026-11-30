@@ -4,7 +4,7 @@
 
 [한국어](README.ko.md)
 
-[Installing](#installing) • [Quick Start](#quick-start) • [Using the launcher](#using-the-launcher) • [Third-party sources](#third-party-sources) • [Extending](#extending) • [Troubleshooting](#troubleshooting) • [Ports](#ports) • [Security](#security) • [Gallery](#gallery)
+[Installing](#installing) • [Quick Start](#quick-start) • [Using the launcher](#using-the-launcher) • [Feature reference](#feature-reference) • [Third-party sources](#third-party-sources) • [Extending](#extending) • [Troubleshooting](#troubleshooting) • [Ports](#ports) • [Security](#security) • [Gallery](#gallery)
 
 [![Data stream](docs/assets/readme-hero.jpg)](docs/assets/readme-hero.jpg)
 
@@ -297,6 +297,85 @@ Targets, cues and overlays apply at once; changing sources, features or placemen
 7. external features always carry a "no performance guarantee" tag.
 
 The pack check shows the license kind; a pack that is not permissive asks for consent at install. Long jobs such as model downloads and pack installs go to the tasks tab and continue after the launcher is closed.
+
+## Feature reference
+
+Each feature is split into a device stage (the Raspberry Pi with the camera)
+and a server stage (the GPU server). All models are third-party open source
+([Third-party sources](#third-party-sources)) and can be swapped per feature
+in the launcher's model slots. Results go to the Redis stream
+`vision_stream:<source>:<model>`, overlay images and
+`stream_data/<source>/<run>/vision/<model>/`. Features are defined under
+`functions:` in [`vision/model_registry.yaml`](vision/model_registry.yaml).
+
+| Feature | What it does | Device stage | Server stage |
+|---------|--------------|--------------|--------------|
+| Object detection (`object_detect`) | Finds common objects fast | YOLO26n NCNN (320 input) pre-filter | Confirms with YOLOE, RF-DETR and others |
+| Open-vocabulary detection (`zeroshot_detect`) | Finds untrained objects by name (text) | YOLOE-26n with a fixed vocabulary (CPU) | YOLOE text prompts |
+| Target detection (`targeted_detect`) | Finds only the chosen targets, decides from cues whether each is the target, and measures distance | (optional) first candidates | Detector, wider candidates, cue models |
+| River debris detection (`river_detect`) | Finds hazardous objects floating in water without training | (optional) | Two-armed detection + cue verdict + distance |
+| Segmentation (`segmentation`) | Pixel masks of objects | YOLO26n-seg (CPU) | Segmentation model |
+| Depth estimation (`depth_estimate`) | Distance in the image | Relative depth (Depth Anything 3 Small, V2 Small ONNX) | Metric depth (Depth Anything 3 Metric, UniDepth) |
+| Tracking (`object_track`) | Adds ids and tracks to detections (no second detection pass) | | ByteTrack, BoT-SORT |
+| Re-identification (`reid`) | Links the same object across views | Light embeddings | Similarity and evidence fusion (LightGlue and others) |
+| Cue explanation (`grounding_explain`) | Writes the verdict evidence as text | Measurements and features | Target detection cues |
+| 360 slicing | Cuts 360 panoramas into perspective views as a separate source (`cam360_slice`) | | [`e2p/`](e2p/) |
+| Scan desk (`/scan/*`) | Turns a device 45° at a time and collects verdict, bearing and distance of a target | | [`scan_desk.py`](scan_desk.py) |
+| Path suggestion (`nav_suggest`) | Shows the drivable floor and robot moves (not sent) | External feature pack | External feature pack |
+| Model training, update (`model_train`, `model_update`) | Trains on the server and deploys to devices | Receive and apply | Train (server only) |
+
+Motion control, emergency stop, sensor collection, SLAM, VLM, motion
+forecasting, path planning and multi-robot assignment have placement rules
+(where they must run) but no executor yet ("contract only" in the registry).
+An executor attached later is placed by the same rules.
+
+#### Target detection and evidence cards
+
+Each target (for example person, door, chair, or one added by the user) gets
+a 0 to 100 score from its cues. Targets are defined in
+[`vision/assets/targets/`](vision/assets/targets/).
+
+- Scoring cues: detector (find by name), text description (CLIP), feature
+  dictionary (CLIP), reference photo (CLIP), shape, color
+- Gate cues: overlap with another detector (OVD, Grounding DINO), CLIP color,
+  CLIP shape, saturation, hue, aspect ratio, ground position
+- Veto: size veto (drops a box whose real size, from the depth model, does
+  not fit the target)
+- Distance: the depth model (Depth Anything 3 Metric or UniDepth)
+
+Hovering over a detected object shows its evidence card: the score, each
+cue's contribution (bar and %), the cue details, the distance and the models
+used. Open `http://<this PC>:<port>/vision/view?model=targeted` on the data
+server; `&cards=always` keeps every verdict card open. The launcher's overlay
+tab setting for cards (off, on hover, always) is the same option.
+
+<a href="docs/assets/readme-cards-targeted.jpg"><img src="docs/assets/readme-cards-targeted.jpg" width="66%"></a>
+
+*Evidence card for a chair scored 58/100 on the robot (Go1) camera: detector 43%, description 60%, features 78%, shape 100%, size veto passed, 4.1 m away.*
+
+#### River debris detection and evidence cards
+
+Finds hazardous floating objects (for example butane canisters and wooden
+box mines) in drone or fixed camera video without training.
+
+1. Two arms find candidates: YOLOE with text prompts (target names) and
+   prompt-free YOLOE (anything unseen)
+2. Candidates that fit decoy prompts better (styrofoam, planks, rocks,
+   grass and other look-alikes) are dropped
+3. Cues give a score per target: detector, material rules, structure rules,
+   reference photo similarity (CLIP prototypes)
+4. Distance: UniDepth on the ground, AerialMetric for drones
+
+Cue declarations are in [`vision/assets/hazard_cues.json`](vision/assets/hazard_cues.json);
+the cards are drawn by [`vision/hazard_overlay.py`](vision/hazard_overlay.py).
+The prototypes for the reference photo cue
+(`vision/assets/butane_ref/prototypes.npz`) are built from site photos and
+are not in the repository. Without them only that cue is skipped
+(how to build them: [`vision/assets/butane_ref/README.md`](vision/assets/butane_ref/README.md)).
+
+<a href="docs/assets/readme-cards-river.jpg"><img src="docs/assets/readme-cards-river.jpg" width="98%"></a>
+
+*Evidence cards of river debris detection (`cards=always`): per-target scores (wooden box mine, butane canister) for each candidate, with detector, material, structure and reference photo cues and distance.*
 
 ## Third-party sources
 

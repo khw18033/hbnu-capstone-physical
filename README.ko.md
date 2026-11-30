@@ -4,7 +4,7 @@
 
 [English](README.md)
 
-[설치](#설치) • [빠른 시작](#빠른-시작) • [런처 사용법](#런처-사용법) • [외부 소스](#사용한-외부-소스) • [기능 확장](#기능-확장) • [문제 해결](#문제-해결) • [포트](#포트) • [보안](#보안) • [갤러리](#갤러리)
+[설치](#설치) • [빠른 시작](#빠른-시작) • [런처 사용법](#런처-사용법) • [기능 설명](#기능-설명) • [외부 소스](#사용한-외부-소스) • [기능 확장](#기능-확장) • [문제 해결](#문제-해결) • [포트](#포트) • [보안](#보안) • [갤러리](#갤러리)
 
 [![데이터 스트림](docs/assets/readme-hero.jpg)](docs/assets/readme-hero.jpg)
 
@@ -248,6 +248,68 @@ Windows 런처는 [`tools/launcher/launcher.ps1`](tools/launcher/launcher.ps1)�
 7. 외부 기능에는 늘 "성능 보장 안 함" 표시가 붙는다.
 
 외부 기능 팩은 검사에서 라이선스 종류를 보여 주고, 허용형이 아니면 설치할 때 동의를 받는다. 모델 받기, 팩 설치처럼 오래 걸리는 일은 작업 탭에 쌓이고, 런처를 닫아도 계속된다.
+
+## 기능 설명
+
+각 기능은 기기 단계(카메라가 달린 라즈베리파이)와 서버 단계(GPU 서버)로 나뉜다. 모델은 모두 외부 오픈소스이고
+([사용한 외부 소스](#사용한-외부-소스)), 기능마다 런처의 모델 슬롯에서 바꿀 수 있다. 결과는 Redis 스트림
+`vision_stream:<소스>:<모델>` 과 오버레이 그림, `stream_data/<소스>/<실행>/vision/<모델>/` 에 남는다.
+기능 정의는 [`vision/model_registry.yaml`](vision/model_registry.yaml) 의 `functions:` 에 있다.
+
+| 기능 | 하는 일 | 기기 단계 | 서버 단계 |
+|------|---------|-----------|-----------|
+| 물체 탐지 (`object_detect`) | 흔한 물체를 빠르게 찾는다 | YOLO26n NCNN (320 입력)으로 1차 거르기 | YOLOE, RF-DETR 등으로 확인 |
+| 처음 보는 물체 탐지 (`zeroshot_detect`) | 학습하지 않은 물체를 이름(글)으로 찾는다 | 미리 정한 어휘의 YOLOE-26n (CPU) | YOLOE 텍스트 프롬프트 |
+| 지정 물체 탐지 (`targeted_detect`) | 정한 대상만 찾아 근거로 맞는지 판정하고 거리를 잰다 | (선택) 1차 후보 | 탐지기, 후보 넓히기, 근거 모델 |
+| 하천 부유물 탐지 (`river_detect`) | 물에 떠내려가는 위험물을 학습 없이 찾는다 | (선택) | 두 갈래 탐지 + 근거 판정 + 거리 |
+| 분할 (`segmentation`) | 물체 영역을 픽셀 단위로 나눈다 | YOLO26n-seg (CPU) | 분할 모델 |
+| 거리 추정 (`depth_estimate`) | 화면의 거리를 잰다 | 상대 깊이(Depth Anything 3 Small, V2 Small ONNX) | 미터 깊이(Depth Anything 3 Metric, UniDepth) |
+| 추적 (`object_track`) | 탐지 결과에 번호와 궤적을 붙인다(탐지를 다시 돌리지 않음) | | ByteTrack, BoT-SORT |
+| 재식별 (`reid`) | 다른 장면의 같은 물체를 잇는다 | 경량 임베딩 | 유사도와 증거 융합(LightGlue 등) |
+| 근거 설명 (`grounding_explain`) | 판정 근거를 모아 글로 적는다 | 측정값과 특징 | 지정 물체 탐지의 근거 |
+| 360 슬라이스 | 360 파노라마를 원근 사진으로 잘라 별도 소스(`cam360_slice`)로 낸다 | | [`e2p/`](e2p/) |
+| 스캔 탐지 창구 (`/scan/*`) | 장치를 45° 씩 돌리며 지정 대상의 판정, 방위, 거리를 모은다 | | [`scan_desk.py`](scan_desk.py) |
+| 경로 권고 (`nav_suggest`) | 갈 수 있는 바닥과 로봇 명령을 보여 준다(보내지 않음) | 외부 기능 팩 | 외부 기능 팩 |
+| 모델 학습, 업데이트 (`model_train`, `model_update`) | 서버에서 학습하고 기기에 배포한다 | 받아서 적용 | 학습(서버 전용) |
+
+움직임 제어, 긴급정지, 센서 수집, SLAM, VLM, 이동 예측, 경로 계획, 다중 로봇 배정 같은 기능은 배치 규칙(어디서 돌아야
+하는지)만 정의되어 있고 실행체는 없다(레지스트리의 "계약만"). 실행체를 붙이면 같은 배치 규칙으로 놓인다.
+
+#### 지정 물체 탐지와 근거 카드
+
+대상(예: person, door, chair, 사용자가 더한 대상)마다 근거를 모아 0~100 점으로 판정한다. 대상 정의는
+[`vision/assets/targets/`](vision/assets/targets/)의 JSON 이다.
+
+- 점수 근거: 탐지기(이름으로 찾기), 글 설명(CLIP), 특징 사전(CLIP), 기준 사진(CLIP), 형상, 색상
+- 관문 근거: 다른 탐지기와 겹침(OVD, Grounding DINO), CLIP 색, CLIP 모양, 채도, 색상 H, 종횡비, 바닥 위치
+- 거부 근거: 크기 거부(거리 모델로 잰 실제 크기가 대상과 맞지 않으면 버림)
+- 거리: 거리 모델(Depth Anything 3 Metric 또는 UniDepth)
+
+판정된 물체 위에 마우스를 올리면 근거 카드가 뜬다. 카드에는 점수, 근거마다의 기여(막대와 %), 근거 내용, 거리, 쓴 모델이
+나온다. 데이터 서버의 `http://<이 PC>:<포트>/vision/view?model=targeted` 에서 볼 수 있고, `&cards=always` 를 붙이면
+모든 판정 카드를 늘 띄운다. 런처 오버레이 탭의 카드(끔, 마우스 올릴 때, 항상)도 같은 설정이다.
+
+<a href="docs/assets/readme-cards-targeted.jpg"><img src="docs/assets/readme-cards-targeted.jpg" width="66%"></a>
+
+*로봇(Go1) 카메라에서 chair 를 58/100 으로 판정한 근거 카드: 탐지기 43%, 글 설명 60%, 특징 78%, 형상 100%, 크기 거부 통과, 거리 4.1 m.*
+
+#### 하천 부유물 탐지와 근거 카드
+
+드론이나 고정 카메라 영상에서 물에 떠내려가는 위험물(예: 부탄가스 캔, 나무 상자 지뢰)을 학습 없이 찾는다.
+
+1. 두 갈래로 후보를 찾는다: YOLOE 텍스트 프롬프트(대상 이름)와 YOLOE 프롬프트 없는 모델(처음 보는 것)
+2. 미끼 프롬프트(스티로폼, 나무판, 돌, 풀 등 비슷하게 생긴 것)에 더 맞는 후보는 뺀다
+3. 근거로 대상별 점수를 낸다: 탐지기, 재질 규칙, 구조 규칙, 기준 사진 유사도(CLIP 프로토타입)
+4. 거리를 잰다: 지상은 UniDepth, 드론(항공)은 AerialMetric
+
+단서 선언은 [`vision/assets/hazard_cues.json`](vision/assets/hazard_cues.json), 근거 카드를 그리는 쪽은
+[`vision/hazard_overlay.py`](vision/hazard_overlay.py)다. 기준 사진 유사도에 쓰는 프로토타입
+(`vision/assets/butane_ref/prototypes.npz`)은 현장 사진에서 만든 것이라 저장소에 없다. 없으면 그 근거만 빠지고
+나머지 근거로 판정한다(만드는 법: [`vision/assets/butane_ref/README.md`](vision/assets/butane_ref/README.md)).
+
+<a href="docs/assets/readme-cards-river.jpg"><img src="docs/assets/readme-cards-river.jpg" width="98%"></a>
+
+*하천 부유물 탐지의 근거 카드(`cards=always`): 후보마다 대상별 점수(나무 상자 지뢰, 부탄가스 캔)와 탐지기, 재질, 구조, 기준 사진 근거, 거리.*
 
 ## 사용한 외부 소스
 
