@@ -1,0 +1,56 @@
+# 실제 기기 주소 (테일넷 IP) — config/hosts.example.json 을 config/hosts.json 으로 복사해서 쓴다
+# config/ 는 기기마다 다른 설정(hosts.json · vision_config.local.yaml · kubeconfig) — 예시(*.example.*)만 올린다
+config/*
+!config/*.example.*
+hosts.local.json
+.env
+*.env
+
+# 수집 데이터 · 추론 결과 · 로그
+stream_data/
+*.log
+*.frm
+*.npy
+
+# 모델 가중치
+*.pt
+*.pth
+*.onnx
+
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# 외부 코드(UniDepth·AerialMetric)와 받은 가중치 — 설치 때 받는다 (/models · /external 은 다른 곳을 가리키는 심볼릭 링크일 때)
+external/
+/external
+models/
+/models
+
+# 실험 출력 · 옛 압축본
+e2p/e2p_sweep_out/
+*.zip
+
+# 360 슬라이스 각도 파일 (실행 중 slice360_live.py 가 늘 고쳐 쓴다)
+e2p/slice_angle.json
+
+# 받은 작업 묶음 (가중치 포함, 반영한 뒤에는 저장소 밖 자료)
+result_files/
+
+# 자원 기억 (ds_resources) — 기기마다 다르다
+state/
+.claude/worktrees/
+
+# 런처가 자기 폴더에 쓰는 것 (기기마다 다르다 — 설치된 자리에도 같은 이름으로 생긴다)
+tools/launcher/settings.json
+tools/launcher/launcher.local.json
+tools/launcher/catalog_cache.json
+tools/launcher/profile.json
+tools/launcher/profile_preview.json
+
+# 파이썬 가상환경 (기기마다 다르다 — 이 저장소에서는 다른 자리를 가리키는 심볼릭 링크다)
+venv
+venv/
+.venv
+.venv/

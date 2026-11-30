@@ -1,0 +1,8 @@
+# 옛 이름 그대로 쓰는 묶음 (2026-11-25 D2 부터 requirements/ 로 나눴다).
+#   pip install -r requirements.txt   =   pip install -r requirements/vision-gpu.txt   (지금 data_stream venv 한 벌)
+# 층별로:
+#   requirements/core.txt        데이터 서버 · 스캔 창구 · 자원 기록 · 카탈로그 · 360 슬라이스 (GPU · torch 없음)
+#   requirements/vision-gpu.txt  비전 GPU 전부 (core 패키지 포함, 같은 버전)
+#   requirements/vision-cpu.txt  core + CPU 로 도는 비전 조각 (onnxruntime CPU 판)
+#   requirements/dev.txt         테스트 (pytest)
+-r requirements/vision-gpu.txt
