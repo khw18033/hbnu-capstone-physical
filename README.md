@@ -62,8 +62,8 @@ run the platform only inside a private network or tunnel (see
 | [`server/`](server/) | Backend: MQTT ingest, storage writers, WebSocket gateway, capture upload, common data contracts, database schema |
 | [`hardware/`](hardware/) | Raspberry Pi nodes for sensors, robots (Unitree Go1, DJI RoboMaster EP) and actuators; Unity bridge; edge reference setup |
 | [`ai/`](ai/) | `perception-framework`: capability-based perception, risk assessment and planning, with a DEVS simulator |
-| [`visualization/`](visualization/) | `viz-debugger` operator console (including the drone SAR views), console contracts, speech and generation experiments |
-| [`drone/`](drone/) | PX4 synthetic aperture radar (SAR) passes, RTK relay, flight data, radar integration |
+| [`visualization/`](visualization/) | `viz-debugger` operator console, console contracts, speech and generation experiments |
+| [`drone/`](drone/) | PX4 drone: RTK relay, flight controller monitoring, flight data, deployment |
 | [`camera360/`](camera360/) | Insta360 anchor camera: panorama capture, obstacle detection on the ground plane, UDP feed to Unity |
 | [`osmocam/`](osmocam/) | DJI Osmo camera as a wireless MJPEG source (fork of an MIT project) |
 | [`deploy/`](deploy/) | Central and edge Compose stacks, observability configuration, database initialization, operations scripts |
@@ -248,12 +248,6 @@ internet. Authentication, RBAC and TLS are on the 1.x roadmap.
 *The MK2 dashboard (`deploy/server/grafana/dashboards/`) on the bundled Grafana.*
 
 [![](docs/assets/readme-grafana.jpg)](docs/assets/readme-grafana.jpg)
-
-#### Drone SAR
-
-*Synthetic aperture radar passes from the drone, compared and focused in the console.*
-
-<a href="drone/screenshots/31_SAR_%ED%8C%A8%EC%8A%A4%EB%B9%84%EA%B5%90.png"><img src="docs/assets/g-sar-compare.jpg" width="49%"></a> <a href="drone/screenshots/13_SAR%EC%98%81%EC%83%81_3_RTK%EC%98%A4%EC%B0%A82cm_%EC%9E%90%EB%8F%99%EC%B4%88%EC%A0%90.png"><img src="docs/assets/g-sar-image.jpg" width="49%"></a>
 
 ## License
 

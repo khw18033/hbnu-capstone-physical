@@ -47,8 +47,8 @@ OpenTelemetry, Tailscale 은 지금 쓰는 구현이고 고정된 의존이 아�
 | [`server/`](server/) | 백엔드: MQTT 수집, 저장, WebSocket 게이트웨이, 촬영본 수신, 공통 데이터 규격, DB 스키마 |
 | [`hardware/`](hardware/) | 라즈베리파이 센서·로봇(Unitree Go1, DJI RoboMaster EP)·액추에이터 노드, Unity 브리지, 엣지 참조 구성 |
 | [`ai/`](ai/) | `perception-framework`: 능력 기반 인지, 위험 판단, 계획, DEVS 시뮬레이터 |
-| [`visualization/`](visualization/) | `viz-debugger` 관제 화면(드론 SAR 화면 포함), 화면 계약, 음성·생성 실험 |
-| [`drone/`](drone/) | PX4 합성개구레이더(SAR) 패스, RTK 중계, 비행 데이터, 레이더 연동 |
+| [`visualization/`](visualization/) | `viz-debugger` 관제 화면, 화면 계약, 음성·생성 실험 |
+| [`drone/`](drone/) | PX4 드론: RTK 중계, 비행 제어기 감시, 비행 데이터, 배포 |
 | [`camera360/`](camera360/) | Insta360 앵커 카메라: 파노라마 촬영, 지면 좌표 장애물 검출, Unity 로 UDP 전송 |
 | [`osmocam/`](osmocam/) | DJI Osmo 카메라를 무선 MJPEG 소스로 (MIT 프로젝트의 포크) |
 | [`deploy/`](deploy/) | 중앙·엣지 Compose 스택, 관측 설정, DB 초기화, 운영 스크립트 |
@@ -207,12 +207,6 @@ npm run dev
 *함께 배포되는 Grafana 위의 MK2 대시보드 (`deploy/server/grafana/dashboards/`).*
 
 [![](docs/assets/readme-grafana.jpg)](docs/assets/readme-grafana.jpg)
-
-#### 드론 SAR
-
-*드론 레이더 패스를 콘솔에서 비교하고 초점을 맞춘다.*
-
-<a href="drone/screenshots/31_SAR_%ED%8C%A8%EC%8A%A4%EB%B9%84%EA%B5%90.png"><img src="docs/assets/g-sar-compare.jpg" width="49%"></a> <a href="drone/screenshots/13_SAR%EC%98%81%EC%83%81_3_RTK%EC%98%A4%EC%B0%A82cm_%EC%9E%90%EB%8F%99%EC%B4%88%EC%A0%90.png"><img src="docs/assets/g-sar-image.jpg" width="49%"></a>
 
 ## 라이선스
 
