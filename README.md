@@ -136,6 +136,7 @@ C:\mk2_edge\venv\Scripts\python.exe test_edge.py
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\mk2_edge\launcher\make_shortcuts.ps1          # 「MK2 엣지」 · 「MK2 엣지 상태 확인」
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\mk2_edge\launcher\make_shortcuts_all_v5.ps1   # 「MK2 전체 켜기」
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\mk2_edge\launcher\make_shortcut_360cam_v1.ps1  # 「360 카메라 실행」
 ```
 
 | 바로가기 | 하는 일 |
@@ -143,6 +144,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\mk2_edge\launcher\make_sh
 | **MK2 엣지** (`edge_launcher.ps1`) | 엣지 구성요소 넷을 골라 켜고 끄는 창. 상태 확인 · Prometheus 화면 · 관측 사슬 시험 단추 |
 | **MK2 엣지 상태 확인** (`edge_status.ps1`) | 무엇이 떠 있고 무엇이 들어오는지 한 번에 보고 `logs\` 에 파일로 남긴다 |
 | **MK2 전체 켜기** (`mk2_all_start_v5.ps1`) | 엣지 넷 + 노트북 서버를 한 번에 켠다. 30초마다 상태를 `logs\mk2_status\` 에 저장하고, **Q → Y** 로 모두 끈다. 상태판(`mk2_board_v1.ps1`)을 같이 띄운다. 상태판을 닫았으면 **B** 로 다시 연다 |
+| **360 카메라 실행** (`make_shortcut_360cam_v1.ps1` 이 만듦) | WSL 의 데이터 스트림 저장소에서 `360camera_work/stream_to_server.py` 를 띄워 360 카메라 영상을 이 PC 의 데이터 스트림 360 입구(`http://127.0.0.1:10001/upload_pano`)로 보낸다. 배포판 · 저장소 자리는 데이터 스트림 런처가 적어 둔 `%USERPROFILE%\DataStreamLauncher\launcher.local.json` 에서 읽고, 없으면 `Ubuntu-26.04` · `~/data_stream` 으로 본다(`-Distro` · `-RepoDir` 로 바꿀 수 있다). 저장소나 가상환경이 없으면 만들지 않는다 |
 
 「MK2 전체 켜기」는 WSL 의 임무 이력 서버까지 켜고 본다. 다른 기기에서는 먼저 아래 「임무 이력 서버 — 기기에 맞출 값」을 맞춘다.
 
