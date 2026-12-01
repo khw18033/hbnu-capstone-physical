@@ -1,7 +1,7 @@
 # Backend - edge laptop (C:\mk2_edge). Everything here is uploaded EXCEPT the lines below.
 # Same list as README "저장소에 없는 것".
 
-# Executables - over GitHub's 100MB file limit. Re-download: README "준비물" (URL + SHA256).
+# Executables - over GitHub's 100MB file limit. Re-download: README "Dependencies" (URL + SHA256).
 obs/otelcol-contrib.exe
 obs/prometheus-3.9.1.windows-amd64/
 
