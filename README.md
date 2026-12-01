@@ -1,171 +1,459 @@
-# 피지컬팀 MK2 — 로봇 임무 관제 웹 (Robot-FMS)
+# Physical-Project-mk2: Robot FMS
 
-로봇 · 드론 임무를 **말로 만들고, 사람이 승인해 실행하고, 한 화면에서 따라가며 디버깅하는** 관제 웹이다.
-임무는 마일스톤 → 태스크 그래프로 펼쳐지고, 장비 상태 · 명령 · 영상 · 탐지 결과가 그 그래프의 노드에 붙어
-**계층과 시간축이 한 화면에** 놓인다.
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
+[한국어](README.ko.md)
 
----
+[Installing](#installing) • [Quick Start](#quick-start) • [Using the console](#using-the-console) • [Feature reference](#feature-reference) • [Built-in missions](#built-in-missions) • [Connecting the other parts](#connecting-the-other-parts) • [Troubleshooting](#troubleshooting) • [Ports](#ports) • [Security](#security)
 
-## 할 수 있는 것
+## Introduction
 
-| 기능 | 내용 |
-|---|---|
-| **말로 임무 만들기** | 발화 패널에서 녹음하면 STT(faster-whisper)가 글로 바꾼다. 문장이 대본 라이브러리(`viz-debugger/scenarios/`)에 맞으면 그 대본을, 아니면 로컬 LLM 생성 서비스(`gen-lab/`)가 임무를 만든다. 인식 결과는 고칠 수 있고 원문과 수정본을 둘 다 남긴다 |
-| **승인 뒤 실행** | 계획은 제안 카드로 뜨고, 사람이 승인해야 장비로 명령이 나간다. AI 가 만든 임무는 액션 아이템을 걸음으로 실행하고, 값은 승인 칸에서 사람이 채운다 |
-| **노드 캔버스** | 마일스톤 목록 → 태스크 그래프. 팔레트의 뷰 노드(장치 · 위험 / 제어 / 지표 / 영상)를 태스크에 이으면 그 태스크의 장비 · 구간이 곧 조회 범위가 된다. 더블클릭으로 그 자리에서 확대한다 |
-| **실제 장비** | Go1 · RoboMaster EP 같은 로봇과 드론에 명령을 보내고 상태 · 카메라를 받는다. 끌어 놓은 하드웨어 카드가 그 임무를 모는 로봇이 된다. 비상 정지가 있다 |
-| **객체 탐지** | 데이터 스트림(`Data_stream` 브랜치)의 추론 스트림을 영상 위에 그린다. 장치를 45° 씩 돌리며 찾는 **스캔 탐지**, 장비별 탐지 모델 · 실행 위치를 보여 주는 **객체 탐지 상태판**이 있다 |
-| **임무 이력 · 다시보기** | 판마다 임무 정의 · 진행 기록 · 탐지 그림이 남고, 같은 화면으로 되감아 본다. 임무 이력 서버(`Backend` 브랜치)에 올려 다른 기기에서도 연다 |
-| **연결 관리** | 브로커 · 추론 스트림 · 임무 이력 서버 · 생성 서비스 주소를 화면 상단 `⇄ 연결 관리` 에서 정한다 |
-| **한국어 / English** | 화면 글을 두 언어로 바꾼다 |
+Robot FMS is the operator console of Physical-Project-mk2. An operator says
+or types what a robot or drone should do, checks the plan, approves it, starts
+it and follows it on one screen. A mission is laid out as milestones and a
+task graph, and device state, commands, video and detection results are
+attached to the nodes of that graph, so the hierarchy and the timeline of a
+run are visible together. Every run is recorded and can be replayed on the
+same screen.
 
-장비나 다른 서비스가 없어도 화면은 뜬다. 목 게이트웨이가 데이터를 흘리고, 남이 줄 데이터 자리는
-「연결 예정」 카드로 무엇을 · 누가 보내야 하는지 보여 준다.
+Nothing moves before a person approves. A sentence becomes a proposed plan;
+the plan becomes commands only after "승인" (approve) and "▶ 임무 시작"
+(start). Steps that need human judgement during a run stop and wait for a
+button.
 
----
+The console works without devices. A mock gateway publishes data, and every
+place that waits for data from another part shows a "연결 예정" (to be
+connected) card that says what is missing and who sends it.
 
-## 빠른 시작
+```
+Speech / text ──► STT (:8801) ──► script match or AI generation (gen-lab :8802) ──► proposed plan
+                                                                                       │ approve, start
+Robots (MQTT 5 + Protobuf) ◄─── commands ◄─── operator console (browser :5174) ◄───────┘
+Robots, drones, cameras ───► state, video ───►   ├ milestones, task graph, view nodes
+Data stream (:10001+) ──► detection video ───►   ├ device windows, manual control
+                                                 └ mission records ──► history server (:8850)
+```
 
-**Node.js 22.18 이상**(24 권장)이 필요하다. 게이트웨이가 `.ts` 파일을 그대로 실행하기 때문이다.
+## Features
 
-```bash
+- **Missions from a sentence.** Record speech (faster-whisper) or type a
+  sentence. It is matched to a built-in mission by keywords, or a local LLM
+  (llama.cpp) generates a new mission with milestones, tasks and action items.
+  A short movement sentence such as "1m 전진 후 오른쪽 90도 회전" (forward 1 m,
+  then turn right 90°) is read by rules into steps. The recognized text can be
+  corrected; the original and the correction are both kept.
+- **Approve, then run.** The plan appears as a proposal card with its
+  evidence. Approve or reject it with a reason, then start it. Stop, pause,
+  restart from the beginning and reset are on the top bar.
+- **Node canvas.** Milestones open into a task graph whose nodes are coloured
+  by state. Double-click a node for its action items: the commands sent to the
+  device and the answers, the evaluation and the evidence. A failed node can
+  be fixed and re-run.
+- **View nodes.** Sixteen kinds of cards (video, inference video, detection
+  log, metrics, control, device and risk, robot, virtual map, SAR, drone
+  dashboard and others) are placed next to a task. A card linked to a task
+  shows that task's device and time span.
+- **Real devices.** Unitree Go1, DJI RoboMaster EP, a robot arm, a PX4 drone,
+  fixed cameras and a 3D virtual environment. Each device has a window with
+  its state, cameras and keyboard control. Dragging a device card onto a
+  milestone makes it the device that runs the mission.
+- **Object detection.** Inference video from the data stream is shown per
+  device, with model choice, a detection area and re-identification. A
+  detection status board shows which model runs on which port and device. A
+  scan turns a robot 45° at a time, finds the target and drives it there.
+- **Drone SAR.** Plan a synthetic aperture radar flight line from wind and
+  battery, preview it, run the preset flight on the drone's Pi, follow it on a
+  satellite map and compare the passes.
+- **Mission history and replay.** Every started run is written as it goes.
+  Replay puts the whole screen back to any moment with a slider. Runs can be
+  stored on a history server and opened from another PC.
+- **Korean and English.** The whole screen switches language at once.
+
+## Repository layout
+
+| Path | Contents |
+|------|----------|
+| [`viz-debugger/`](viz-debugger/) | The console: screen (`src/`), gateway (`gateway/`), built-in missions (`scenarios/`), checks and tools (`scripts/`), STT service (`stt/`), drone-side code (`drone/`) |
+| [`web-dashboard/`](web-dashboard/) | Data layer baseline and mock gateway. The console reads its mock gateway and device registry (`mock-gateway/registry.json`) |
+| [`gen-lab/`](gen-lab/) | Mission generation service (llama.cpp) and the scoring gold set (`goldset/`) |
+| [`stt-lab/`](stt-lab/) | Harness that compares STT engines and models on the same audio |
+| [`contracts/`](contracts/) | JSON Schemas shared with the other parts, examples and validators |
+| [`places/`](places/), [`equipment/`](equipment/) | Place contract (coordinates and meaning) and the equipment list |
+| [`door_example/`](door_example/) | Example detection runs (door, pedestal) used by the screen |
+| `viz-dev.exe`, `gen-lab-server.exe` | Windows launchers (source in `viz-debugger/scripts/launcher/`) |
+
+## Installing
+
+```
 git clone -b Robot-FMS https://github.com/khw18033/hbnu-capstone-physical.git
 cd hbnu-capstone-physical/viz-debugger
 npm install
+```
+
+On Windows, `viz-dev.exe` at the top of the repository does the rest: it
+creates the two Python environments, installs their packages, downloads
+llama.cpp (a CUDA build when there is a GPU) and, if `gen-lab/models/` is
+empty, Qwen3 4B (2.5 GB). It skips what is already there.
+
+Speech recognition and mission generation are optional and need Python. To
+set them up by hand:
+
+```
+cd viz-debugger/stt
+py -3.10 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+cd ../../gen-lab
+py -3.10 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+The folders must be exactly `viz-debugger/stt/.venv` and `gen-lab/.venv`;
+`npm run dev` looks only there. Without `llama-server` and weights in
+`gen-lab/vendor/` and `gen-lab/models/`, generation runs as a stub; the steps
+are in [`gen-lab/README.md`](gen-lab/README.md). The STT model
+(`large-v3-turbo`, about 1.5 GB) is downloaded on the first recognition.
+
+## Dependencies
+
+- Node.js 22.18 or later (24 recommended). The gateway runs `.ts` files directly
+- Chrome or Edge
+- Optional: Python 3.10 or later, 64-bit, for STT and generation; the
+  Microsoft Visual C++ Redistributable (2015–2022, x64) for the STT engine
+- Optional: an NVIDIA GPU. Without one, STT runs on the CPU and generation uses the CPU build
+- Devices on the same Tailscale network as the console
+
+## Quick Start
+
+```
+cd viz-debugger
 npm run dev
 ```
 
-브라우저로 `http://localhost:5174` 를 연다. `npm run dev` 하나가 넷을 띄운다.
+Open <http://localhost:5174>. `npm run dev` starts the gateway (8790), the
+screen (5174), STT (8801) and generation (8802); the last two start only when
+their Python environment exists, and the rest runs without them.
 
-| 포트 | 무엇 | 조건 |
-|---|---|---|
-| 8790 | 게이트웨이(목 데이터 · 장비 중계 · 임무 기록 창구) | 늘 |
-| 5174 | 화면(Vite) | 늘 |
-| 8801 | STT 서비스 | `viz-debugger/stt/.venv` 가 있을 때 |
-| 8802 | 생성 서비스(gen-lab). 그 안의 `llama-server` 는 8803 | `gen-lab/.venv` 가 있을 때 |
+1. Open "⇄ 연결 관리" (connections), enter the robot broker address and press "확인" (check).
+2. In the speech panel, open "예시 문장" (example sentences) and pick one, or
+   type a sentence under "문장을 직접 넣기" and press "직접 입력으로 요청".
+3. Read the proposal card and press "승인" (approve), then "▶ 임무 시작" (start).
+4. Click a milestone to follow the task graph; double-click a node for its commands.
+5. Open "◷ 임무 이력" (mission history) and press "다시보기" (replay) on the run.
 
-STT · 생성은 파이썬 환경이 없으면 콘솔에 `[stt]` · `[generate]` 한 줄을 남기고 건너뛴다. 화면에서는 그 기능만 꺼지고,
-문장을 직접 넣는 길은 열려 있다.
+Without devices, the built-in missions still run on the mock gateway.
 
-**`npm` 을 못 찾는다고 하면** — 설치 뒤 **터미널을 닫았다 다시 연다**(열려 있던 창은 옛 PATH 를 들고 있다).
-`node -v` · `npm -v` 로 확인하고, `node` 만 되면 같은 설치 파일로 복구(Repair)를 한 번 더 돌린다. nvm 을 쓰면 `nvm use 24`.
+## Using the console
 
-### 런처로 띄우기 (Windows)
+The screen has two layers: the **first screen** (speech panel, proposal and
+milestone cards, hardware panel, detection status board) and the **node
+canvas** that opens from a milestone. Details open as overlays over the
+screen; Esc, clicking outside or "닫기" (close) returns to the same place.
+The UI is in Korean with an English switch on the top bar.
 
-| 파일 | 하는 일 |
-|---|---|
-| **`viz-dev.exe`** | 더블클릭 하나로 위 넷을 띄운다. 처음 한 번은 두 `.venv` 와 패키지, `gen-lab/vendor/` 의 llama.cpp(GPU 가 있으면 CUDA 빌드), 비어 있으면 Qwen3 4B 가중치(2.5 GB)까지 받는다. Node.js 는 미리 설치한다 |
-| **`gen-lab-server.exe`** | 생성 서비스(8802)만 띄운다. GPU 가 큰 PC 에 생성을 맡길 때 그 PC 에서 연다. GPU 메모리 8 GB 이상이면 Qwen3 8B 를 받고, 그 PC 의 Tailscale 주소를 창에 보여 준다. 관제 PC 는 그 주소를 발화 패널의 「생성 서비스 주소」 칸에 넣는다 |
+#### 1. Top bar
 
-같은 PC 에서 둘을 함께 켜면 8802 가 겹친다. 런처 소스는 `viz-debugger/scripts/launcher/` 의 `VizDev.cs` · `GenLab.cs` 이고, 고쳤으면 파일 머리의 한 줄로 다시 빌드한다.
+| Control | What it does |
+|---------|--------------|
+| Mission name | Back to the first screen |
+| 모드 (mode) | 일반 (normal), 시나리오 (still preview of a built-in mission), 목/개발 (mock rendering for development; shows a red band) |
+| 한국어 / English | Switch the language |
+| ? | Help for the current screen, or for the open node |
+| ■ 정지 (stop) | End the mission and stop the devices. Approve again to run again |
+| ⏸ 일시정지 (pause) | Stop but keep the progress |
+| ▶ 임무 시작 / ▶ 재시작 | Start or restart the approved mission |
+| Connection lamp | Summary of the checked connections; opens the connection manager |
+| ◷ 임무 이력 | Mission history and replay |
+| 알림 (notifications) | All notifications in one list, by source (robot, command, connection, generation, external AI) |
+| ↻ 처음부터 | Run the same mission again from the start, without speaking and approving again |
+| ↺ 초기화 | Clear everything (press twice). Device connections stay |
+| ⇄ 연결 관리 | Connection manager |
 
----
+The stop button is not a safety device: it is a network command and does not
+arrive when the link is down. Keep a person with the device's physical stop
+next to a moving device.
 
-## STT · 생성 직접 준비하기
+#### 2. Connections
 
-런처를 쓰지 않을 때의 절차다. 아래 명령은 cmd 와 PowerShell 양쪽에서 된다(PowerShell 에서는 `curl` 대신 `curl.exe`).
+"⇄ 연결 관리" holds one row per target. Choose a preset or type an address,
+press "확인" (check) or "적용" (apply), and read ✓ or ✕ on the status line.
+Addresses are kept in the browser; "기본값 복원" restores the defaults.
 
-### 먼저 깔 것
+| Target | What it is |
+|--------|------------|
+| 로봇 (MQTT 브로커) | Robot brokers: state, commands and answers (MQTT 5 + Protobuf) |
+| 객체 탐지 추론 스트림 | Data stream server IP and one port per source; raw and per-model inference video |
+| 카메라 | Fixed cameras, one row per camera; an image link per camera |
+| 영상 소켓 | Second socket for robot camera video |
+| 백엔드 WS 게이트웨이 | Live state, commands and registry |
+| STT 서비스, 생성 서비스 | Speech recognition and mission generation |
+| 자율주행 로봇 (pi1 중계), 장애물 탐지 영상 | Battery, heading and path events of a robot driven by Unity, and its obstacle detection video (receive only) |
+| 가상 맵 (Unity, 2D 맵) | A Unity page for the virtual map node; empty means the built-in 2D map |
+| 3D 가상환경 | The 3D digital twin page shown in the "3D 가상환경" node |
+| SAR 영상, 3D 복원 | Image or file shown in the SAR and 3D reconstruction nodes |
+| 드론 데이터 서버, 드론 지도 타일 | Flight position and raw radar data from the drone's Pi; satellite or map tiles (an offline tile server works) |
+| 제어 노드 | Direct path to the edge control node |
 
-| 무엇 | 왜 | 확인 |
-|---|---|---|
-| **Python 3.10 이상, 64비트** | 두 서비스 다 FastAPI 다 | `py -0p` |
-| **Microsoft Visual C++ 재배포 패키지 (2015–2022, x64)** — [받기](https://aka.ms/vs/17/release/vc_redist.x64.exe) | STT 엔진(CTranslate2)이 이 DLL 을 쓴다 | 아래 STT 확인 한 줄 |
-| NVIDIA 드라이버 *(있으면)* | 없으면 STT 는 CPU 로, 생성은 CPU 빌드로 돈다 | `nvidia-smi` |
+#### 3. Making a mission
 
-### STT
+In the speech panel on the left:
 
-```bat
-cd viz-debugger\stt
-py -3.10 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -c "import service; print(service.engines.load_errors())"
+- **Speech:** "● 녹음" → speak → "■ 녹음 정지" → check and correct the text → "이 발화로 임무 생성 요청".
+- **Text:** open "문장을 직접 넣기", type, "직접 입력으로 요청". Works without STT.
+- **Examples:** "예시 문장" lists the sentences the built-in missions accept; clicking one fills the input.
+
+The progress under "임무 생성 진행" shows which path was taken. A sentence
+that matches a built-in mission gets the "대본" (script) badge and shows which
+keywords matched; this is keyword matching, not an LLM. Otherwise the
+generation service writes a new mission; its badge and timings are shown. If
+nothing fits, the request is rejected instead of guessing. A movement
+sentence (distance and turn) becomes a "정량 명령" (quantitative command)
+with one step per movement.
+
+#### 4. Approving and running
+
+1. Read the proposal card above the milestones. The evidence (and for a
+   drone flight, wind, beam and battery budget) is shown open, before the
+   decision. Press "승인", or "거부" with a reason.
+2. After approval the card folds into one line: "✓ 승인됨", time and plan id.
+3. Press "▶ 임무 시작" on the top bar.
+
+During a run, buttons such as "확인" or "이동 전 승인 필요" (approval before
+moving) appear where a person must decide, for example before the second
+device moves in a two-device mission. Press them after looking.
+
+#### 5. Hardware panel and device windows
+
+The hardware panel lists every connected device, whether or not a mission
+uses it. Drag a card onto a milestone to assign it; the dragged device is the
+one that receives the mission's commands. "전체 장치 확인" (all devices) opens
+the video and state of every device in one window.
+
+Double-click a card for the device window:
+
+| Tab | When | Contents |
+|-----|------|----------|
+| 상태 (state) | Always | Link, battery, last received, recent trends. "소식 없음" when state stops |
+| 카메라 (camera) | Devices with a camera | Live camera and the "객체 탐지 추론" (inference) section |
+| 수동 제어 (manual control) | Moving devices | Keyboard control |
+
+Robots that report it also show the robot mode (motion state, posture lock,
+lying down). The robot arm has its own panel: keyboard control by steps or
+continuous jog, step size or speed, and a path designer.
+
+#### 6. Manual control
+
+1. Press "수동 제어 꺼짐: 켜기". "키를 받고 있습니다" (receiving keys) means it is ready.
+2. Drive with the keys. Two layouts:
+
+   | Move | WASD + QE | Arrows + ZX |
+   |------|-----------|-------------|
+   | Forward / back | W / S | ↑ / ↓ |
+   | Left / right | A / D | ← / → |
+   | Turn left / right | Q / E | Z / X |
+   | Stop all | Space | Space |
+
+3. Turn it off with "수동 제어 켜짐: 끄기" or "끄기" on the
+   "{device} 수동 제어 활성화" card at the top right.
+
+- Velocity mode moves while a key is held; step mode makes one step or turn per press.
+- Keys, speeds and step sizes can be changed. Devices that support it offer
+  "모의 실행" (dry run, nothing moves) and "실제 제어" (live), and extra
+  actions such as posture changes.
+- Keys are ignored while typing, while a mission drives the device, and with
+  Ctrl or Alt. In velocity mode the device stops when all keys are released,
+  the browser loses focus, the tab is hidden or the link drops.
+- Two devices on the same keys move together; a warning is shown, not a block.
+- Reloading turns manual control off. Layouts and speeds are kept.
+
+#### 7. Object detection
+
+- **Per device:** devices bound to a detection port carry "추론 {name}" and
+  per-model "{model} n장/초, 지연" chips. In the camera tab, the inference
+  section binds a port automatically ("자동 (주소가 같은 소스)", the source
+  with the same address), or a port can be chosen. Pick the models to show,
+  show the raw video beside it, read the per-model summary (detections, delay,
+  inference time, frames per second), draw a detection area ("영역 지정") and
+  pick an object to re-identify ("재식별 선택").
+- **Detection status board** (first screen, lower right): one card per
+  port with a state dot, the bound device, raw frame rate, model chips and a
+  thumbnail. Double-click a card or a model chip for the detection window,
+  whose side panel shows where the model runs ("실행 장치"), what it is
+  looking for ("지정 탐지"), the CPU task that produces the stream
+  ("만드는 작업", for streams such as tracking) and the change log.
+- **Scan:** missions with a scan target turn the robot 45° at a time through
+  eight angles, take the data stream's verdict, bearing and distance for each
+  angle, compute the move and drive to the target. The stop distance can be
+  changed before the move.
+- **Inference video node** puts the same video next to a task on the canvas.
+
+#### 8. Node canvas
+
+- "마일스톤 › …" goes back; "이 마일스톤 / 임무 전체" switches the scope;
+  "◀ 이전 마일스톤 / 다음 마일스톤 ▶" moves between milestones.
+- Node colours: 대기 (waiting), ▶ 진행 (running), ✓ 완료 (done), × 실패
+  (failed), ↷ 건너뜀 (skipped), ◌ 평가 대기 (awaiting evaluation),
+  미수행 (not executed), ↻ 재실행 (re-running). "↺" marks a loop back,
+  "↵ 줄바꿈" a line wrap.
+- Click a node to select it; double-click for the action item popup with the
+  command log (sent → done), evaluation and evidence; drag to move it. Failed
+  nodes can be fixed and re-run ("수정 후 재실행").
+- View nodes: select a task (optional), press "+ name" in the palette. Linked
+  cards show "◂ T-xx 에 연결됨" and that task's device and span; unlinked
+  cards are global. ⤢ enlarges, and the layout is saved per milestone
+  ("기본 구성으로 되돌리기" resets it).
+
+| View node | Shows |
+|-----------|-------|
+| 영상, 추론 영상, 탐지 영상, 물체 탐지 이미지, 카메라 | Robot video, inference video, obstacle detection video, detection images, camera feed |
+| 객체 탐지 로그, 판단 근거 | Detection results over time and the evidence behind decisions |
+| 장치, 위험 / 제어 / 지표 / 로봇 | Device state and risk, command history, metrics, robot state |
+| 가상 맵 | Unity page or the built-in 2D map, with abnormal points |
+| SAR, SAR 패스 비행, 드론 상태판, RTK 상태 | SAR image, pass flight progress, drone dashboard (arming, mode, altitude, speed, heading, satellites, battery), RTK fix |
+
+#### 9. Drone
+
+Drone missions use a six-step SAR panel: "준비 점검" (checks), "선 정하기"
+(flight line), "비행 조건" (conditions), "시작", "진행" and
+"결과, 데이터 저장" (results and data). The preset flight runs the scripts on
+the drone's Pi as they are, after a dry run; a composite move mission can be
+edited step by step and previewed in the drone frame. The console follows the
+flight on a satellite map with corner reflectors, RTK and RTCM state, and
+compares passes and their images. Commands are sent only to a drone that
+declares them; otherwise the button explains what is missing.
+
+#### 10. Mission history and replay
+
+A run is recorded from "▶ 임무 시작" to its end: the mission, the progress,
+commands and answers, detection results and images, and the robot's photos.
+Without a history server, runs are written to `mission-history/` at the top
+of the repository (one folder per date and run; not committed).
+
+1. Open "◷ 임무 이력" and choose a run on the left.
+2. Press "다시보기" (replay). Move through time with the slider and ◀◀ ◀ ▶;
+   node states, logs and view nodes follow.
+3. Press "다시보기 닫기" to leave. It also clears a running mission, so do not use it during a run.
+
+Nothing is sent to devices during replay. With a history server address in
+the band at the top of the history view, runs are stored on the server and
+runs from other PCs are listed.
+
+#### 11. Recording
+
+Press "녹화" (record) on a live video and choose "이 탭" (this tab) in Chrome.
+The recording is cropped to the video and saved when stopped ("정지 mm:ss")
+or when the window closes. A "녹화 중" card shows at the top right.
+
+## Feature reference
+
+| Feature | Where | Needs |
+|---------|-------|-------|
+| Speech recognition | Speech panel | STT service (`viz-debugger/stt/.venv`) |
+| Built-in mission match | Speech panel, 시나리오 mode | Nothing |
+| AI mission generation | Speech panel | Generation service (`gen-lab/.venv`, llama.cpp, weights) |
+| Quantitative movement command | Speech panel | Robot broker |
+| Plan approval and run | Proposal card, top bar | A robot broker for real devices |
+| Node canvas, view nodes | Node canvas | Nothing (mock data without devices) |
+| Device window, manual control | Hardware panel | Robot broker |
+| Robot arm control | Hardware panel | Robot arm node |
+| Inference video, detection status board | Device window, first screen | Data stream ports |
+| Scan to target | Built-in scan missions | Data stream (scan desk), robot |
+| Autonomous driving relay | "문 앞까지 자율주행" mission | Robot relay, obstacle detection video |
+| Drone SAR, preset flight | Drone panels | Drone broker, flight runner on the drone's Pi |
+| Mission history, replay | ◷ 임무 이력 | `npm run dev` (local) or a history server |
+| Recording | Live video | Chrome or Edge |
+
+## Built-in missions
+
+Each mission is a JSON file in [`viz-debugger/scenarios/`](viz-debugger/scenarios/)
+with an English copy (`*.en.json`). The sentence is what to say or type.
+
+| Mission | Sentence (Korean) | Notes |
+|---------|-------------------|-------|
+| 문 쪽으로 이동 (to the door) | 저기 문 쪽으로 가 | Scan detection on the data stream |
+| 박스 앞까지 이동 (to the box) | 박스 앞까지 이동해 | Scan detection on the data stream |
+| 장치 하나를 @까지 이동 (one device to @) | 장치 하나를 @까지 이동시켜 | `@` is replaced by the target named in the sentence |
+| 장치 두 대를 @까지 이동 (two devices to @) | 장치 두 가지를 @까지 이동시켜 | Second device moves after a person confirms |
+| 장치 두 가지로 이상 탐지 (anomaly detection) | 장치 두 가지로 이상 탐지를 진행해 | |
+| 문 앞까지 자율주행 (drive to the door) | 문 앞까지 자율주행 진행해 | Receives the autonomous driving relay; sends nothing |
+| 503호에서 복도 엘리베이터 앞까지 | 503호에서 복도에 있는 엘리베이터 앞까지 이동해줘. | Script playback |
+| 503호 내 고정 카메라 사각지대 탐지 | 503호 내에서 고정 카메라의 사각지대를 탐지해줘. | Script playback |
+| 월류방어벽 자동 개폐 (flood wall) | 월류방어벽 자동 개폐 시스템을 가동해. | Script playback |
+| 415호에서 503호로 (room 415 to 503) | 415호에서 503호로 이동해줘 | Script playback, the first demo mission |
+
+Three older missions that use the earlier detection path stay in the folder
+but are not listed as examples. After adding a mission, restart `npm run dev`
+so the gateway loads it.
+
+## Connecting the other parts
+
+| Branch | What the console receives | Where |
+|--------|---------------------------|-------|
+| `Hardware` | Robot state and command answers (MQTT), camera video | 로봇 (MQTT 브로커), 영상 소켓 |
+| `Data_stream` | Video and detection per source (ports 10001+), scan desk `/scan/*`, detection model placement | 객체 탐지 추론 스트림 |
+| `Backend` | Mission history server (:8850) | History band in ◷ 임무 이력 |
+
+Tools for working without them:
+
+```
+npm run history:mock     # fake history server
+npm run history:check    # does a history server answer as specified
+npm run history:push     # upload local mission-history/ to a server
+npm run scan:mock        # fake scan desk
 ```
 
-마지막 줄이 `[]` 를 찍어야 엔진이 붙은 것이다. 폴더 이름은 정확히 `viz-debugger\stt\.venv` 여야 한다.
-첫 인식 때 모델(`large-v3-turbo`, 1.5 GB 안팎)을 받으므로, 시연 전에 인터넷이 되는 곳에서 한 번 녹음해 둔다.
-자세한 것은 [`viz-debugger/stt/README.md`](viz-debugger/stt/README.md).
+Checks: `npm run typecheck`, `npm run build` and 138 `npm run verify:*`
+scripts (listed in `viz-debugger/package.json`). Most of them include a
+negative control that must fail when the check is disabled.
 
-### 생성
+## Troubleshooting
 
-```bat
-cd gen-lab
-py -3.10 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
+| Symptom | Cause | What to do |
+|---------|-------|------------|
+| Top bar stays "연결 중" (connecting) | Gateway not running | Start `npm run dev`; the console prints the command to free ports 8790, 5174, 8801, 8802, 8803 |
+| Hardware panel is empty | No device connection | Enter the broker address in ⇄ 연결 관리 and press "확인" |
+| Approved but nothing moves | Not started | Press "▶ 임무 시작" |
+| "STT 서비스에 닿지 않습니다" | STT not running | Create `viz-debugger/stt/.venv`; type sentences meanwhile |
+| STT 503, "등록된 STT 엔진이 없다" | Engine failed to load | Run `python -c "import service; print(service.engines.load_errors())"` in `viz-debugger/stt` |
+| `DLL load failed` | Visual C++ Redistributable missing | Install it, reopen the terminal |
+| First recognition 500 with HuggingFace or connection | Model download failed | Record once where the internet works |
+| "생성 서비스에 닿지 않습니다" | No `gen-lab/.venv` | Create it and restart `npm run dev` |
+| Generation result says stub | No `llama-server` or weights | Read `why` at `http://127.0.0.1:8802/generate/health` |
+| `llama-server` exits | Usually out of VRAM | Use the 4B model or set `GEN_LAB_NGL=20` |
+| "{name} 에 결과가 오는 모델이 없습니다" | The port answers but no model runs | Start a detection feature on the data stream |
+| "추론 포트 후보 n곳, 상세에서 고르세요" | Several ports match the device | Choose a port in the camera tab |
+| A key does nothing | Typing, a mission drives the device, or no broker | Click an empty area, stop the mission, or check the connection |
+| No mission record | Not started from `npm run dev`, or not started | Use `npm run dev` and press "▶ 임무 시작" |
+| Screen is tangled | | "↺ 초기화" twice; device connections stay |
 
-이것만 하면 **스텁**(연결만 되고 답은 모델이 낸 것이 아님)으로 뜬다. 실제 모델은 `llama-server` 와 가중치를
-`gen-lab\vendor\` · `gen-lab\models\` 에 받아야 한다. GPU 가 있으면 [`gen-lab/README.md`](gen-lab/README.md) 의 CUDA 절차를,
-없으면 CPU 빌드를 받는다(`gen-lab\` 에서):
+## Ports
 
-```bat
-mkdir vendor\llama.cpp
-mkdir models
-curl.exe -L -o vendor\llama.zip https://github.com/ggml-org/llama.cpp/releases/download/b10825/llama-b10825-bin-win-cpu-x64.zip
-tar -xf vendor\llama.zip -C vendor\llama.cpp
-curl.exe -L -o models\Qwen3-4B-Q4_K_M.gguf https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf
-vendor\llama.cpp\llama-server.exe --version
-```
+| Port | Service | Used by |
+|------|---------|---------|
+| 5174 | Console (Vite dev server) | browsers |
+| 8790 | Gateway: mock data, device relays, mission record API | console |
+| 8801 | STT service | console |
+| 8802 | Generation service | console |
+| 8803 | `llama-server` started by the generation service | generation service |
 
-떴는지는 `http://127.0.0.1:8802/generate/health` 로 본다. `engine` 이 `llama.cpp` 이고 `binary_present: true` 면 된다.
-모델은 첫 생성 요청 때 올라가므로 첫 건은 오래 걸린다. 생성만 따로 띄우려면 `viz-debugger\` 에서 `npm run dev:generate`.
+The console also connects out to the robot brokers (1883), the data stream
+ports (10001+), the history server (8850) and the other addresses in the
+connection manager.
 
-### 막혔을 때
+## Security
 
-| 보이는 것 | 원인 | 대처 |
-|---|---|---|
-| `POST /stt/transcribe` **503** · 「등록된 STT 엔진이 없다」 | 서비스는 떴는데 엔진을 못 불렀다 | 위 `load_errors()` 한 줄로 사유를 본다 |
-| `No module named 'faster_whisper'` | `.venv` 없이 PATH 의 python 으로 떴거나 설치가 중간에 실패했다 | `viz-debugger\stt\.venv` 를 만들고 설치 출력 끝을 읽는다 |
-| `DLL load failed while importing …` | Visual C++ 재배포 패키지가 없다 | 설치 → 터미널을 다시 열고 `npm run dev` |
-| `No matching distribution found for ctranslate2` | 32비트이거나 너무 새 파이썬이다 | 64비트 3.10 으로 `.venv` 를 다시 만든다 |
-| 첫 인식이 **500** 이고 HuggingFace · connection 이 보인다 | 모델을 못 받았다 | 인터넷이 되는 곳에서 한 번 녹음한다 |
-| 생성 「서비스가 떠 있지 않습니다 (…:8802)」 | `gen-lab\.venv` 가 없다 | 위 절차로 만들고 `npm run dev` → F5 |
-| `[generate] 종료(코드 1)` | 8802 를 다른 프로세스가 쓰고 있다 | 따로 띄운 gen-lab 창을 닫는다 |
-| `llama-server 가 뜨지 못하고 종료했습니다` | 대개 VRAM 부족 | 4B 로 바꾸거나 같은 창에서 `GEN_LAB_NGL=20` 을 주고 다시 |
-| `failed to load model` 인데 파일은 있다 | 경로의 한글 | 가중치를 영문 경로로 옮기고 `GEN_LAB_MODEL_DIR` 지정 |
-| 포트 8803 을 다른 `llama-server` 가 잡고 있다 | 앞선 실행의 남은 프로세스 | cmd `taskkill /IM llama-server.exe /F` · PowerShell `Get-Process llama-server \| Stop-Process` |
+The console assumes a trusted private network (Tailscale). The gateway binds
+to `127.0.0.1` (`MOCK_HOST` changes it) and the screen to localhost; neither
+has authentication. Do not expose them to the internet. Device commands are
+sent only after approval and start, and only to devices that declare the
+command; replay never sends anything. The stop button is not a safety device.
 
-화면의 발화 패널은 닿지 않은 서비스를 3초마다 다시 확인하므로, 서비스를 나중에 띄워도 다시 붙는다.
+## License
 
----
+Copyright (c) 2026 Sysailab, Hanbat National University, and Physical-Project-mk2 contributors
 
-## 다른 브랜치와 잇기
+Maintainer: @khw18033 (visualization)
 
-| 브랜치 | 이 웹이 받는 것 | 화면에서 |
-|---|---|---|
-| `Hardware` | 로봇 노드의 상태 · 명령 응답(MQTT), 카메라 영상 | 연결 관리의 브로커 · 카메라 주소 |
-| `Data_stream` | 영상 · 객체 탐지 추론 스트림(소스별 포트 10001~), 스캔 탐지 창구 `/scan/*`, 탐지 모델 배치 | 연결 관리의 「객체 탐지 추론 스트림」 |
-| `Backend` | 임무 이력 서버(:8850) — 판 저장 · 목록 · 다시보기 | 연결 관리의 임무 이력 서버 주소 |
-
-임무 이력 서버가 없으면 기록은 이 PC 의 `mission-history/`(저장소 루트, git 에 안 올라감)에 판마다 쌓인다.
-다른 기기에서 쌓인 기록은 `npm run history:push` 로 서버에 올리고, `npm run history:check` 로 서버가 규약대로 답하는지 본다.
-서버 없이 시험하려면 `npm run history:mock`, 스캔 탐지 창구 없이 시험하려면 `npm run scan:mock` 을 띄운다.
-
----
-
-## 폴더
-
-| 폴더 | 무엇이 있나 |
-|---|---|
-| [`viz-debugger/`](viz-debugger/) | **관제 웹 본체.** 화면(`src/`) · 게이트웨이(`gateway/`) · 대본(`scenarios/`) · 검사와 도구(`scripts/`) · STT 서비스(`stt/`) · 드론 쪽 코드(`drone/`) |
-| [`web-dashboard/`](web-dashboard/) | 데이터 레이어와 목 게이트웨이의 기준선. 관제 웹이 목 게이트웨이와 장비 목록(`mock-gateway/registry.json`)을 여기서 읽는다 |
-| [`gen-lab/`](gen-lab/) | 발화에서 임무 객체를 만드는 생성 서비스(llama.cpp) · 채점용 정답 세트(`goldset/`) |
-| [`stt-lab/`](stt-lab/) | STT 엔진 · 모델을 같은 오디오로 비교하는 실험 하네스 |
-| [`contracts/`](contracts/) | 파트 간 JSON 스키마와 예제, 검증 스크립트 |
-| [`places/`](places/) · [`equipment/`](equipment/) | 장소 계약(좌표와 의미) · 장비 목록 |
-| `door_example/` | 문 · 받침대 탐지 예시 판(화면의 예시 자료) |
-
----
-
-## 검사
-
-```bash
-cd viz-debugger
-npm run typecheck
-npm run build
-npm run verify:scenario        # 그 밖의 verify:* 는 package.json 에 있다
-```
-
-`verify:*` 검사는 화면 · 게이트웨이 · 명령 경로 · 임무 기록 · 탐지 · 다국어 등을 하나씩 잡고, 대부분 검사를 무력화한
-사본이 실패로 잡히는지(음성 대조군)까지 확인한다. 자세한 것은 [`viz-debugger/README.md`](viz-debugger/README.md).
+License: MIT. The full license text is in [LICENSE](LICENSE). Model weights
+(STT, generation) and llama.cpp are not committed; they are downloaded from
+their original distributors and keep their own licenses.
