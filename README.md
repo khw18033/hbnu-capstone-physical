@@ -62,9 +62,9 @@ Data stream (:10001+) ──► detection video ───►   ├ device window
   device, with model choice, a detection area and re-identification. A
   detection status board shows which model runs on which port and device. A
   scan turns a robot 45° at a time, finds the target and drives it there.
-- **Drone SAR.** Plan a synthetic aperture radar flight line from wind and
-  battery, preview it, run the preset flight on the drone's Pi, follow it on a
-  satellite map and compare the passes.
+- **Drone.** Follow a drone on a dashboard and a satellite map, run preset
+  flights on the drone's Pi after a dry run and edit composite move missions
+  step by step. A radar (SAR) capture flight is one of the drone missions.
 - **Mission history and replay.** Every started run is written as it goes.
   Replay puts the whole screen back to any moment with a slider. Runs can be
   stored on a history server and opened from another PC.
@@ -331,14 +331,21 @@ continuous jog, step size or speed, and a path designer.
 
 #### 9. Drone
 
-Drone missions use a six-step SAR panel: "준비 점검" (checks), "선 정하기"
-(flight line), "비행 조건" (conditions), "시작", "진행" and
-"결과, 데이터 저장" (results and data). The preset flight runs the scripts on
-the drone's Pi as they are, after a dry run; a composite move mission can be
-edited step by step and previewed in the drone frame. The console follows the
-flight on a satellite map with corner reflectors, RTK and RTCM state, and
-compares passes and their images. Commands are sent only to a drone that
-declares them; otherwise the button explains what is missing.
+The console plans, sends and watches drone missions; the flying is done by the
+runner on the drone's Pi.
+
+- **Watching:** the drone dashboard shows arming, mode, altitude, speed,
+  heading, satellites and battery, and the flight is followed on a satellite
+  map with RTK and RTCM state.
+- **Preset flight:** runs the scripts on the drone's Pi as they are, after a
+  dry run.
+- **Composite move mission:** edited step by step and previewed in the drone
+  frame.
+- **Radar (SAR) capture:** one of the drone missions, with a step panel from
+  checks to results.
+
+Commands are sent only to a drone that declares them; otherwise the button
+explains what is missing.
 
 #### 10. Mission history and replay
 
@@ -381,7 +388,7 @@ or when the window closes. A "녹화 중" card shows at the top right.
 | Inference video, detection status board | Device window, first screen | Data stream ports |
 | Scan to target | Built-in scan missions | Data stream (scan desk), robot |
 | Autonomous driving relay | "문 앞까지 자율주행" mission | Robot relay, obstacle detection video |
-| Drone SAR, preset flight | Drone panels | Drone broker, flight runner on the drone's Pi |
+| Drone flight (preset, composite move, SAR capture) | Drone panels | Drone broker, flight runner on the drone's Pi |
 | Mission history, replay | ◷ 임무 이력 | `npm run dev` (local) or a history server |
 | Recording | Live video | Chrome or Edge |
 
