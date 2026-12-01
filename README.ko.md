@@ -4,8 +4,9 @@
 
 [English](README.md)
 
-[설치](#설치) • [빠른 시작](#빠른-시작) • [화면 사용법](#화면-사용법) • [기능 설명](#기능-설명) • [기본 탑재 임무](#기본-탑재-임무) • [다른 파트와 잇기](#다른-파트와-잇기) • [문제 해결](#문제-해결) • [포트](#포트) • [보안](#보안)
+[설치](#설치) • [빠른 시작](#빠른-시작) • [화면 사용법](#화면-사용법) • [기능 설명](#기능-설명) • [기본 탑재 임무](#기본-탑재-임무) • [다른 파트와 잇기](#다른-파트와-잇기) • [문제 해결](#문제-해결) • [포트](#포트) • [보안](#보안) • [갤러리](#갤러리)
 
+[![로봇 관제](docs/assets/readme-hero.jpg)](docs/assets/readme-hero.jpg)
 ## 소개
 
 로봇 관제(Robot FMS)는 Physical-Project-mk2 의 관제 화면이다. 운영자가 로봇이나 드론에게 시킬 일을 말하거나 적으면,
@@ -125,7 +126,6 @@ npm run dev
 | 조작 | 하는 일 |
 |------|---------|
 | 임무 이름 | 첫 화면으로 |
-| 모드 | 일반, 시나리오(기본 탑재 임무의 정지 미리보기), 목/개발(개발용 목 렌더, 붉은 띠가 깔림) |
 | 한국어 / English | 언어 바꾸기 |
 | ? | 지금 화면(확대가 열려 있으면 그 노드)의 설명서 |
 | ■ 정지 | 임무를 끝내고 장비를 멈춘다. 다시 하려면 다시 승인 |
@@ -142,6 +142,8 @@ npm run dev
 물리 정지 수단을 가진 사람이 옆에 있어야 한다.
 
 #### 2. 연결 관리
+
+<a href="docs/assets/readme-connections.jpg"><img src="docs/assets/readme-connections.jpg" width="66%"></a>
 
 「⇄ 연결 관리」는 대상마다 한 줄이다. 프리셋을 고르거나 주소를 적고 「확인」 또는 「적용」을 누르면 상태 줄에 ✓ · ✕ 가
 뜬다. 주소는 브라우저에 남고, 「기본값 복원」으로 되돌린다.
@@ -163,6 +165,8 @@ npm run dev
 
 #### 3. 임무 만들기
 
+<a href="docs/assets/readme-mission-ai.jpg"><img src="docs/assets/readme-mission-ai.jpg" width="98%"></a>
+
 왼쪽 발화 패널에서:
 
 - **말로:** 「● 녹음」 → 말하기 → 「■ 녹음 정지」 → 인식 결과 확인(틀리면 고침) → 「이 발화로 임무 생성 요청」
@@ -174,6 +178,8 @@ npm run dev
 고르지 않고 거부한다. 거리와 회전을 적은 이동 문장은 「정량 명령」이 되어 동작마다 걸음 하나로 선다.
 
 #### 4. 승인과 실행
+
+<a href="docs/assets/readme-mission-approve.jpg"><img src="docs/assets/readme-mission-approve.jpg" width="98%"></a>
 
 1. 마일스톤 위의 제안 카드에서 근거를 본다(드론 비행이면 바람 · 빔 · 배터리 예산까지). 근거는 결정 전에 펼친 채로
    보인다. 「승인」, 또는 사유를 적고 「거부」.
@@ -188,6 +194,8 @@ npm run dev
 하드웨어 판에는 붙어 있는 장비가 임무와 상관없이 모두 뜬다. 카드를 마일스톤에 끌어 놓으면 배정되고, 끌어 놓은 장비가
 그 임무의 명령을 받는다. 「전체 장치 확인」은 모든 장비의 영상과 상태를 한 창에서 보여 준다.
 
+<a href="docs/assets/readme-all-devices.jpg"><img src="docs/assets/readme-all-devices.jpg" width="98%"></a>
+
 카드를 더블클릭하면 장비 창이 열린다.
 
 | 탭 | 언제 | 내용 |
@@ -196,10 +204,14 @@ npm run dev
 | 카메라 | 카메라가 있는 장비 | 실시간 카메라와 「객체 탐지 추론」 칸 |
 | 수동 제어 | 움직이는 장비 | 키보드 제어 |
 
+<a href="docs/assets/readme-device-state.jpg"><img src="docs/assets/readme-device-state.jpg" width="98%"></a>
+
 상태를 보고하는 로봇은 로봇 모드(동작 상태, 자세 잠금, 엎드림)도 보인다. 로봇팔은 따로 판이 있다. 걸음 · 연속(조그)
 키보드 제어, 한 걸음 크기 · 속도, 경로 설계.
 
 #### 6. 수동 제어
+
+<a href="docs/assets/readme-manual.jpg"><img src="docs/assets/readme-manual.jpg" width="98%"></a>
 
 1. 「수동 제어 꺼짐: 켜기」. 「키를 받고 있습니다」가 뜨면 준비된 것이다.
 2. 키로 몬다. 배치는 두 가지다.
@@ -223,6 +235,10 @@ npm run dev
 
 #### 7. 객체 탐지
 
+<a href="docs/assets/readme-detect-board.jpg"><img src="docs/assets/readme-detect-board.jpg" width="33%"></a>
+
+<a href="docs/assets/readme-detect-window.jpg"><img src="docs/assets/readme-detect-window.jpg" width="98%"></a>
+
 - **장비별:** 탐지 포트에 묶인 장비에는 「추론 {이름}」과 모델별 「{모델} n장/초, 지연」 칩이 붙는다. 카메라 탭의 추론
   칸은 포트를 자동으로 묶고(「자동 (주소가 같은 소스)」) 직접 고를 수도 있다. 볼 모델을 고르고, 원본을 나란히 띄우고,
   모델별 요약(검출 수, 지연, 추론 시간, 초당 장수)을 보고, 탐지 영역을 정하고(「영역 지정」), 재식별할 물체를 고른다
@@ -235,6 +251,8 @@ npm run dev
 - **추론 영상 뷰 노드**로 같은 영상을 캔버스의 태스크 옆에 붙인다.
 
 #### 8. 노드 캔버스
+
+<a href="docs/assets/readme-canvas.jpg"><img src="docs/assets/readme-canvas.jpg" width="98%"></a>
 
 - 「마일스톤 › …」으로 돌아가고, 「이 마일스톤 / 임무 전체」로 범위를 바꾸고, 「◀ 이전 마일스톤 / 다음 마일스톤 ▶」로
   옮긴다.
@@ -262,6 +280,8 @@ npm run dev
 
 #### 10. 임무 이력과 다시보기
 
+<a href="docs/assets/readme-history.jpg"><img src="docs/assets/readme-history.jpg" width="98%"></a>
+
 「▶ 임무 시작」부터 끝까지 판이 기록된다. 임무, 진행, 명령과 응답, 탐지 결과와 그림, 로봇이 찍은 사진. 임무 이력
 서버가 없으면 저장소 최상단의 `mission-history/` 에 날짜 · 판마다 쓴다(커밋하지 않는다).
 
@@ -274,6 +294,8 @@ npm run dev
 
 #### 11. 녹화
 
+<a href="docs/assets/readme-recording.jpg"><img src="docs/assets/readme-recording.jpg" width="98%"></a>
+
 실시간 영상 칸의 「녹화」를 누르고 Chrome 에서 「이 탭」을 고른다. 영상 칸만 잘라 녹화하고, 「정지 mm:ss」를 누르거나
 창을 닫으면 저장된다. 녹화 중에는 오른쪽 위에 「녹화 중」 카드가 뜬다.
 
@@ -282,7 +304,7 @@ npm run dev
 | 기능 | 어디서 | 필요한 것 |
 |------|--------|-----------|
 | 음성 인식 | 발화 패널 | STT 서비스(`viz-debugger/stt/.venv`) |
-| 기본 탑재 임무 매칭 | 발화 패널, 시나리오 모드 | 없음 |
+| 기본 탑재 임무 매칭 | 발화 패널 | 없음 |
 | AI 임무 생성 | 발화 패널 | 생성 서비스(`gen-lab/.venv`, llama.cpp, 가중치) |
 | 정량 이동 명령 | 발화 패널 | 로봇 브로커 |
 | 계획 승인과 실행 | 제안 카드, 상단 바 | 실물이면 로봇 브로커 |
@@ -375,6 +397,20 @@ npm run scan:mock        # 가짜 스캔 창구
 관제 화면은 신뢰된 사설망(Tailscale)을 가정한다. 게이트웨이는 `127.0.0.1` 에(`MOCK_HOST` 로 바꾼다), 화면은
 localhost 에 열리고 둘 다 인증이 없다. 인터넷에 열지 않는다. 장비 명령은 승인과 시작 뒤에만, 그 명령을 선언한 장비에만
 나가고, 다시보기는 아무것도 보내지 않는다. 정지 버튼은 안전장치가 아니다.
+
+## 갤러리
+
+#### 스캔 근거
+
+*스캔 태스크의 액션 아이템 팝업. 데이터 스트림 스캔의 여덟 각도(초록은 상자를 찾은 두 각도), 돌기 전후 방위, 명령 로그.*
+
+<a href="docs/assets/readme-scan-evidence.jpg"><img src="docs/assets/readme-scan-evidence.jpg" width="66%"></a>
+
+#### 전체 장치, 상태
+
+*「전체 장치 확인」의 장치 상태 탭. 연결된 모든 장비의 상태 카드와 추이를 한 창에서 본다.*
+
+<a href="docs/assets/readme-all-devices-state.jpg"><img src="docs/assets/readme-all-devices-state.jpg" width="98%"></a>
 
 ## 라이선스
 

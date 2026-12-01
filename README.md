@@ -4,8 +4,9 @@
 
 [한국어](README.ko.md)
 
-[Installing](#installing) • [Quick Start](#quick-start) • [Using the console](#using-the-console) • [Feature reference](#feature-reference) • [Built-in missions](#built-in-missions) • [Connecting the other parts](#connecting-the-other-parts) • [Troubleshooting](#troubleshooting) • [Ports](#ports) • [Security](#security)
+[Installing](#installing) • [Quick Start](#quick-start) • [Using the console](#using-the-console) • [Feature reference](#feature-reference) • [Built-in missions](#built-in-missions) • [Connecting the other parts](#connecting-the-other-parts) • [Troubleshooting](#troubleshooting) • [Ports](#ports) • [Security](#security) • [Gallery](#gallery)
 
+[![Robot FMS](docs/assets/readme-hero.jpg)](docs/assets/readme-hero.jpg)
 ## Introduction
 
 Robot FMS is the operator console of Physical-Project-mk2. An operator says
@@ -156,7 +157,6 @@ The UI is in Korean with an English switch on the top bar.
 | Control | What it does |
 |---------|--------------|
 | Mission name | Back to the first screen |
-| 모드 (mode) | 일반 (normal), 시나리오 (still preview of a built-in mission), 목/개발 (mock rendering for development; shows a red band) |
 | 한국어 / English | Switch the language |
 | ? | Help for the current screen, or for the open node |
 | ■ 정지 (stop) | End the mission and stop the devices. Approve again to run again |
@@ -174,6 +174,8 @@ arrive when the link is down. Keep a person with the device's physical stop
 next to a moving device.
 
 #### 2. Connections
+
+<a href="docs/assets/readme-connections.jpg"><img src="docs/assets/readme-connections.jpg" width="66%"></a>
 
 "⇄ 연결 관리" holds one row per target. Choose a preset or type an address,
 press "확인" (check) or "적용" (apply), and read ✓ or ✕ on the status line.
@@ -196,6 +198,8 @@ Addresses are kept in the browser; "기본값 복원" restores the defaults.
 
 #### 3. Making a mission
 
+<a href="docs/assets/readme-mission-ai.jpg"><img src="docs/assets/readme-mission-ai.jpg" width="98%"></a>
+
 In the speech panel on the left:
 
 - **Speech:** "● 녹음" → speak → "■ 녹음 정지" → check and correct the text → "이 발화로 임무 생성 요청".
@@ -211,6 +215,8 @@ sentence (distance and turn) becomes a "정량 명령" (quantitative command)
 with one step per movement.
 
 #### 4. Approving and running
+
+<a href="docs/assets/readme-mission-approve.jpg"><img src="docs/assets/readme-mission-approve.jpg" width="98%"></a>
 
 1. Read the proposal card above the milestones. The evidence (and for a
    drone flight, wind, beam and battery budget) is shown open, before the
@@ -229,6 +235,8 @@ uses it. Drag a card onto a milestone to assign it; the dragged device is the
 one that receives the mission's commands. "전체 장치 확인" (all devices) opens
 the video and state of every device in one window.
 
+<a href="docs/assets/readme-all-devices.jpg"><img src="docs/assets/readme-all-devices.jpg" width="98%"></a>
+
 Double-click a card for the device window:
 
 | Tab | When | Contents |
@@ -237,11 +245,15 @@ Double-click a card for the device window:
 | 카메라 (camera) | Devices with a camera | Live camera and the "객체 탐지 추론" (inference) section |
 | 수동 제어 (manual control) | Moving devices | Keyboard control |
 
+<a href="docs/assets/readme-device-state.jpg"><img src="docs/assets/readme-device-state.jpg" width="98%"></a>
+
 Robots that report it also show the robot mode (motion state, posture lock,
 lying down). The robot arm has its own panel: keyboard control by steps or
 continuous jog, step size or speed, and a path designer.
 
 #### 6. Manual control
+
+<a href="docs/assets/readme-manual.jpg"><img src="docs/assets/readme-manual.jpg" width="98%"></a>
 
 1. Press "수동 제어 꺼짐: 켜기". "키를 받고 있습니다" (receiving keys) means it is ready.
 2. Drive with the keys. Two layouts:
@@ -268,6 +280,10 @@ continuous jog, step size or speed, and a path designer.
 
 #### 7. Object detection
 
+<a href="docs/assets/readme-detect-board.jpg"><img src="docs/assets/readme-detect-board.jpg" width="33%"></a>
+
+<a href="docs/assets/readme-detect-window.jpg"><img src="docs/assets/readme-detect-window.jpg" width="98%"></a>
+
 - **Per device:** devices bound to a detection port carry "추론 {name}" and
   per-model "{model} n장/초, 지연" chips. In the camera tab, the inference
   section binds a port automatically ("자동 (주소가 같은 소스)", the source
@@ -288,6 +304,8 @@ continuous jog, step size or speed, and a path designer.
 - **Inference video node** puts the same video next to a task on the canvas.
 
 #### 8. Node canvas
+
+<a href="docs/assets/readme-canvas.jpg"><img src="docs/assets/readme-canvas.jpg" width="98%"></a>
 
 - "마일스톤 › …" goes back; "이 마일스톤 / 임무 전체" switches the scope;
   "◀ 이전 마일스톤 / 다음 마일스톤 ▶" moves between milestones.
@@ -324,6 +342,8 @@ declares them; otherwise the button explains what is missing.
 
 #### 10. Mission history and replay
 
+<a href="docs/assets/readme-history.jpg"><img src="docs/assets/readme-history.jpg" width="98%"></a>
+
 A run is recorded from "▶ 임무 시작" to its end: the mission, the progress,
 commands and answers, detection results and images, and the robot's photos.
 Without a history server, runs are written to `mission-history/` at the top
@@ -340,6 +360,8 @@ runs from other PCs are listed.
 
 #### 11. Recording
 
+<a href="docs/assets/readme-recording.jpg"><img src="docs/assets/readme-recording.jpg" width="98%"></a>
+
 Press "녹화" (record) on a live video and choose "이 탭" (this tab) in Chrome.
 The recording is cropped to the video and saved when stopped ("정지 mm:ss")
 or when the window closes. A "녹화 중" card shows at the top right.
@@ -349,7 +371,7 @@ or when the window closes. A "녹화 중" card shows at the top right.
 | Feature | Where | Needs |
 |---------|-------|-------|
 | Speech recognition | Speech panel | STT service (`viz-debugger/stt/.venv`) |
-| Built-in mission match | Speech panel, 시나리오 mode | Nothing |
+| Built-in mission match | Speech panel | Nothing |
 | AI mission generation | Speech panel | Generation service (`gen-lab/.venv`, llama.cpp, weights) |
 | Quantitative movement command | Speech panel | Robot broker |
 | Plan approval and run | Proposal card, top bar | A robot broker for real devices |
@@ -447,6 +469,21 @@ to `127.0.0.1` (`MOCK_HOST` changes it) and the screen to localhost; neither
 has authentication. Do not expose them to the internet. Device commands are
 sent only after approval and start, and only to devices that declare the
 command; replay never sends anything. The stop button is not a safety device.
+
+## Gallery
+
+#### Scan evidence
+
+*The action item popup of a scan task: the eight angles of the data stream scan (green: the two angles that found the box),
+the heading before and after the turn, and the command log.*
+
+<a href="docs/assets/readme-scan-evidence.jpg"><img src="docs/assets/readme-scan-evidence.jpg" width="66%"></a>
+
+#### All devices, state
+
+*"전체 장치 확인" on the state tab: the state cards and trends of every connected device in one window.*
+
+<a href="docs/assets/readme-all-devices-state.jpg"><img src="docs/assets/readme-all-devices-state.jpg" width="98%"></a>
 
 ## License
 

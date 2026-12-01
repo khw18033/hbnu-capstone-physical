@@ -29,6 +29,7 @@
 
 # 루트 폴더
 !/contracts/
+!/docs/
 !/documents/
 !/door_example/
 !/equipment/
