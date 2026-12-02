@@ -85,3 +85,39 @@ def test_depth_server_is_started_only_when_down_and_stopped_after(monkeypatch):
     assert S.ensure_live("http://h:8092", ssh=ssh, log=lambda *_: None) is False      # 이미 돈다
     S.stop_started(ssh=ssh)
     assert calls[-1][0] == "h" and "pkill" in calls[-1][1] and S._STARTED == []
+
+
+def test_labels_put_detections_on_the_map():
+    """탐지 상자 중심 → 카메라 광선 → 거리(dist)로, 거리가 없으면 광선에 닿는 지도 점으로 지도 위 이름"""
+    from ds_resources.twin import labels as L
+    rec = {"width": 3840, "height": 1920, "detections": [
+        {"label": "chair", "confidence": 0.8, "bbox": [1900, 940, 1940, 980], "dist": {"value": 2.0}},   # 정면
+        {"label": "door", "confidence": 0.7, "bbox": [2860, 940, 2900, 980]},                           # 오른쪽 90°
+        {"label": "unconfirmed", "bbox": [0, 0, 10, 10]}]}
+    pts = np.array([[3.0, 0.0, 0.0]])            # rig 오른쪽(x) 3 m 에 지도 점
+    lab = L.Labeler(None, {"cam360": {"kind": "pano"}}, lambda: {"cam360": np.eye(4)}, lambda: pts, None)
+    got = {x["name"]: x for x in lab.labels_for("cam360", np.eye(4), "yoloe", rec, pts)}
+    assert set(got) == {"chair", "door"}
+    assert np.allclose(got["chair"]["xyz"], [0, 0, 2.0], atol=0.05) and got["chair"]["how"] == "dist"
+    assert np.allclose(got["door"]["xyz"], [3.0, 0, 0], atol=0.01) and got["door"]["how"] == "ray"
+    K = np.array([[600.0, 0, 640], [0, 600.0, 360], [0, 0, 1]])
+    assert np.allclose(L.pinhole_ray(640, 360, K), [0, 0, 1])
+
+
+def test_scene_text_from_vlm_rides_on_the_camera():
+    """상황 분석(VLM) 글은 그 카메라 위(0.4 m)에 — 오래된 글은 내린다"""
+    import time as _t
+    from ds_resources.twin import labels as L
+
+    class R:
+        def __init__(self, age_s):
+            self.eid = ("%d-0" % int((_t.time() - age_s) * 1000)).encode()
+
+        def xrevrange(self, key, count=1):
+            return [(self.eid, {b"text": "사람 두 명, 바닥에 상자".encode()})] if key == "vlm_stream:cam360" else []
+    T = np.eye(4)
+    T[:3, 3] = [1.0, 2.0, 1.5]
+    got = L.Labeler(R(5), {}, None, None, None).scene_text("cam360", T)
+    assert got["text"].startswith("사람") and got["xyz"] == [1.0, 2.0, 1.9]
+    assert L.Labeler(R(L.VLM_MAX_AGE_S + 5), {}, None, None, None).scene_text("cam360", T) is None
+    assert L.Labeler(R(5), {}, None, None, None).scene_text("ep-001", T) is None

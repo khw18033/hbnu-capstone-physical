@@ -10,7 +10,11 @@ name="$1"; shift
 dir=/tmp/ds_launcher
 mkdir -p "$dir"
 rm -f "$dir/$name.stopped"
-setsid "$@" &
+if [ -n "${DS_RUN_STDIN:-}" ]; then
+    setsid "$@" <&0 &                     # 입력을 받는 창(예: VLM 질문 입력) — 창의 키보드 입력을 넘긴다
+else
+    setsid "$@" &
+fi
 pid=$!
 printf '%s\t%s\n' "$pid" "$*" > "$dir/$name.pid"
 trap 'kill -INT -- -"$pid" 2>/dev/null' INT

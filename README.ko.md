@@ -262,7 +262,7 @@ Windows 런처는 [`tools/launcher/launcher.ps1`](tools/launcher/launcher.ps1)�
 
 | 기능 | 하는 일 | 기기 단계 | 서버 단계 |
 |------|---------|-----------|-----------|
-| 물체 탐지 (`object_detect`) | 흔한 물체를 빠르게 찾는다 | YOLO26n NCNN (320 입력)으로 1차 거르기 | YOLOE, RF-DETR 등으로 확인 |
+| 물체 탐지 (`object_detect`, 런처 목록에서는 숨김: 처음 보는 물체 탐지와 같은 YOLOE라 겹침) | 흔한 물체를 빠르게 찾는다 | YOLO26n NCNN (320 입력)으로 1차 거르기 | YOLOE, RF-DETR 등으로 확인 |
 | 처음 보는 물체 탐지 (`zeroshot_detect`) | 학습하지 않은 물체를 이름(글)으로 찾는다 | 미리 정한 어휘의 YOLOE-26n (CPU) | YOLOE 텍스트 프롬프트 |
 | 지정 물체 탐지 (`targeted_detect`) | 정한 대상만 찾아 근거로 맞는지 판정하고 거리를 잰다 | (선택) 1차 후보 | 탐지기, 후보 넓히기, 근거 모델 |
 | 하천 부유물 탐지 (`river_detect`) | 물에 떠내려가는 위험물을 학습 없이 찾는다 | (선택) | 두 갈래 탐지 + 근거 판정 + 거리 |
@@ -501,6 +501,18 @@ LightGlue)으로 맞췄다. 오른쪽은 EP 영상에서 찾은 문(노란 상�
 위치는 앞뒤로 불확실하다.*
 
 <a href="docs/assets/readme-twin-robot.jpg"><img src="docs/assets/readme-twin-robot.jpg" width="98%"></a>
+
+*실험: 여러 카메라를 한 지도에. 360 카메라 지도(5장)에 RealSense 를 특징점 매칭(LightGlue)으로 자동으로 놓고, 두 카메라에서 켠
+탐지 기능의 결과를 지도 위 이름으로 표시했다(주황: 360 카메라, 파랑: RealSense). 탐지 상자 중심을 그 카메라의 지도 자세로
+광선으로 바꾸고, 거리가 있으면 그 거리, 없으면 광선에 닿는 지도 점에 놓는다.*
+
+<a href="docs/assets/readme-twin-360-realsense.jpg"><img src="docs/assets/readme-twin-360-realsense.jpg" width="49%"></a>
+<a href="docs/assets/readme-twin-robots-labels.jpg"><img src="docs/assets/readme-twin-robots-labels.jpg" width="49%"></a>
+
+*위에서 본 360 카메라 주변(파랑: RealSense 가 더한 점, 왼쪽: 장마다의 깊이, 오른쪽: 시간 융합한 깊이). 오른쪽 그림은 로봇
+카메라의 저장된 장을 같은 지도에서 위치 특정하고(바닥 위 카메라 높이로 묶은 PnP) 그 탐지 이름을 올린 것이다(보라: RoboMaster EP).*
+
+<a href="docs/assets/readme-twin-realsense-top.jpg"><img src="docs/assets/readme-twin-realsense-top.jpg" width="98%"></a>
 
 #### 경로 권고
 

@@ -76,6 +76,25 @@ def user_sources_file():
     return None
 
 
+#: 데이터 서버(server_stream_multi_source.py)가 소스마다 여는 포트 — 오케스트레이터 로그(스트림 주소)가 쓴다.
+#: 서버 파일의 SOURCES 표와 같아야 한다 (ds_resources/test_cli.py 가 확인)
+SOURCE_PORTS = {"cam360": 10001, "drone": 10002, "robot1": 10003, "ep-001": 10004,
+                "realsense": 10005, "cam360_slice": 10006, "a2": 10007,
+                "pi11": 10008, "pi12": 10009, "pi13": 10011,
+                "drone2": 10012}
+
+
+def source_ports():
+    """{소스: 포트} — 기본 표 + 사람이 더한 소스(config/sources.json). 못 읽으면 기본 표만."""
+    out = dict(SOURCE_PORTS)
+    try:
+        for n, v in load_user_sources().items():
+            out.setdefault(n, int(v["port"]))
+    except (SystemExit, Exception):  # noqa: BLE001 — 로그용이라 멈추지 않는다
+        pass
+    return out
+
+
 def load_user_sources():
     """{이름: {host, port, path, note}} — 사람이 더한 소스. 파일이 없으면 {}.
     port 는 **데이터 서버가 열 포트**이고, host 와 path 는 그 기기에서 영상을 가져올 자리다.

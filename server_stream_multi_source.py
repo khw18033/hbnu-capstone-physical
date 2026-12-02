@@ -252,6 +252,8 @@ SOURCES = {"cam360": 10001, "drone": 10002, "robot1": 10003, "ep-001": 10004,
            "realsense": 10005, "cam360_slice": 10006, "a2": 10007,
            "pi11": 10008, "pi12": 10009, "pi13": 10011,
            "drone2": 10012}
+# 이 표는 글로 읽힌다(tools/source_probe.py · run_status.py · source_add.py). ds_resources/settings.py 의 SOURCE_PORTS 와
+# 같아야 한다 (ds_resources/test_cli.py 가 확인)
 #: 사람이 런처에서 더한 소스 (config/sources.json) — 이름 → 이 서버가 열 포트.
 #: 주소와 경로는 아래 load_default_hosts 가 함께 읽는다. 기기를 더하려고 이 파일을 고치지 않게 하려는 것이다
 #: (2026-11-26). 받는 길은 기존 기기와 같다 — http://<주소>:8090/stream/<n> MJPEG.

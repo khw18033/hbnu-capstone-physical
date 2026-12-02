@@ -333,6 +333,9 @@ def _slice(equ_bgr, yaw, pitch, fov, width):
 
 class Provider:
     name = "mono360_depth"
+    # 360 영상은 수평이 맞춰져 나온다 — 바닥 후보를 15° 안으로 좁힌다(40° 면 책상 아래 · 벽의 기운 면을 바닥으로 잡았다)
+    floor_max_tilt_deg = 15.0
+    floor_lowest_band = True      # 바닥 = 가장 낮은 면 (runner.fit_floor — 97 백분위 띠)
 
     def __init__(self, cfg: dict):
         c = dict(DEFAULTS)

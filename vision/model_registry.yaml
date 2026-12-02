@@ -381,6 +381,7 @@ functions:
     options: [yoloe]                    # 옛 칸 (런처 function_options) — 슬롯 model 의 명시 선택지가 된다
     note: 물체 탐지 — 기기에서 int8 320px 로 거르고 서버 고성능 모델이 확인한다
     produces: [detections]
+    launcher: false               # 런처 목록에서 숨김 — 처음 보는 물체 탐지(같은 YOLOE)와 겹친다. 추적 · 재식별의 입력으로는 그대로 쓰인다
     pattern: cascade
     criticality: mission
     trigger: on_activity
@@ -851,6 +852,9 @@ functions:
 
   vlm:
     note: 상황 분석(VLM) — 고른 소스의 최근 장을 Qwen3-VL 로 글로 적는다(서버 전용, GPU 약 4.5 GB). 런처가 vision/vlm_describe.py 창을 띄운다(부품 76_vlm). 결과는 Redis vlm_stream:<소스>. 기기 경량 판은 계약만
+    gpu_mb: 3500                  # Qwen3-VL-2B 전체 정밀도, 2026-12-02 실측 약 3.4 GB
+    gpu_mb_4bit: 1600             # --quant 4bit (런처 설정 vlmQuant)
+    ram_mb: 4096
     produces: [scene_text]
     pattern: server_only
     criticality: best_effort
@@ -1053,6 +1057,8 @@ functions:
 
   digital_twin:
     note: 디지털 트윈 지도 — 고정 카메라(RealSense 깊이, 360 카메라와 깊이 모델)로 방의 3D 지도를 만들어 새 창에 보여 준다. 같은 줄에 고른 로봇 소스는 지도 위에 위치와 지나온 길을 표시한다(실험). 런처가 고정 카메라마다 ds_resources.twin 러너를 띄운다(부품 75_twin)
+    gpu_mb: 1400                  # 360 깊이(DA3 metric) + 특징점 매칭(ALIKED · LightGlue), 2026-12-02 실측 약 1.1 GB
+    ram_mb: 3072                  # 러너 실측 약 2.3 GB + 3D 창
     pattern: server_only
     criticality: best_effort
     trigger: periodic

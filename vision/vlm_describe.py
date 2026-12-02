@@ -26,6 +26,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "vision"))
 
 MAXLEN = 300
+PROMPT_KEY = "vlm_prompt"   # 질문 입력 창(vision/vlm_prompt.py)이 쓰는 Redis 키
 
 
 def decode(buf):
@@ -65,6 +66,7 @@ def main(argv=None):
     ap.add_argument("--redis", default="redis://127.0.0.1:6380/0")
     ap.add_argument("--out", default=None, help="결과 jsonl 폴더 (기본 stream_data/vlm/<시각>)")
     ap.add_argument("--device", default="cuda:0")
+    ap.add_argument("--quant", default="none", help="none | 4bit (bitsandbytes — GPU 를 약 1.5 GB 로 줄여 트윈 지도와 함께 돌린다)")
     ap.add_argument("--once", action="store_true", help="소스마다 한 번만 보고 끝낸다")
     ap.add_argument("--image", default=None, help="Redis 대신 이 사진 한 장 (시험용, --once 와 함께)")
     a = ap.parse_args(argv)
@@ -75,7 +77,7 @@ def main(argv=None):
     print("상황 분석(VLM) — Qwen3-VL-2B 를 올립니다 (처음 한 번 10~30 초)", flush=True)
     from runners.qwen3_vl import Runner
     t0 = time.time()
-    vlm = Runner({}, a.device)
+    vlm = Runner({"quant": a.quant} if a.quant != "none" else {}, a.device)
     print("  준비 (%.1fs) — 질문: %s" % (time.time() - t0, prompt), flush=True)
 
     r = None
@@ -85,6 +87,16 @@ def main(argv=None):
     last = {}
     try:
         while True:
+            if r is not None:                                   # 질문 입력 창(vlm_prompt.py)이 바꾼 질문
+                try:
+                    q = r.get(PROMPT_KEY)
+                    q = q.decode("utf-8", "replace").strip() if q else ""
+                    if q and question(q) != prompt:
+                        prompt = question(q)
+                        print("[%s] 질문 바뀜: %s" % (time.strftime("%H:%M:%S"), prompt), flush=True)
+                        last.clear()                            # 새 질문은 지금 장부터 다시 답한다
+                except Exception:  # noqa: BLE001
+                    pass
             for src in a.sources:
                 if a.image is not None:
                     import cv2

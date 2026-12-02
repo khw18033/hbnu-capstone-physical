@@ -151,6 +151,7 @@ class RobotLocalizer:
         self.preps = {n: CameraPrep(self.cams[n], max_width) for n in self.robots}
         self.kfs = []
         self.trails = {n: deque(maxlen=300) for n in self.robots}
+        self.last_T = {}
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.thread = None
@@ -182,8 +183,10 @@ class RobotLocalizer:
             kfs.append({"f": f, "P": geometry.transform(np.asarray(T_map_rig) @ np.asarray(T_rig_cam), P), "ok": ok})
         return kfs
 
-    def solve(self, bgr, K):
-        """원근 장과 K → pnp 결과 dict (ok · T_map_cam · n_inliers …) 또는 까닭 글"""
+    def solve(self, bgr, K, height_m=None):
+        """원근 장과 K → pnp 결과 dict (ok · T_map_cam · n_inliers …) 또는 까닭 글.
+        height_m(바닥 로봇 카메라 높이)가 있으면 바닥 제약 PnP(register.pnp_planar_multi — 높이 고정 · roll 0,
+        x · y · yaw · pitch 만)로 다시 맞춘다. 6 자유도 해는 먼 벽만 보일 때 높이와 앞뒤가 같이 미끄러진다"""
         with self.lock:
             kfs = list(self.kfs)
         if not kfs:
@@ -207,6 +210,13 @@ class RobotLocalizer:
         res = rg.pnp(p3, p2, K, min_inliers=self.min_inliers)
         if not res["ok"]:
             return "PnP 실패 (인라이어 %d)" % res["n_inliers"]
+        if height_m:
+            rp = rg.pnp_planar_multi(p3, p2, K, res["T_map_cam"], float(height_m), min_inliers=self.min_inliers)
+            if rp.get("ok"):
+                rp["free6dof_xyz"] = [round(float(v), 3) for v in res["T_map_cam"][:3, 3]]
+                rp["planar"] = True
+                return rp
+            return "바닥 제약 PnP 실패 (인라이어 %d)" % rp.get("n_inliers", 0)
         return res
 
     def locate(self, name, bgr):
@@ -214,11 +224,12 @@ class RobotLocalizer:
         st = self.stats[name]
         st["tries"] += 1
         img, K = self.preps[name](bgr) if hasattr(bgr, "dtype") else (bgr, k_from_hfov(self.cams[name]["hfov_deg"], *bgr.shape[1::-1]))
-        res = self.solve(img, K)
+        res = self.solve(img, K, self.cams[name].get("height_m"))
         if isinstance(res, str):
             st["last_why"] = res
             return None
         T = res["T_map_cam"]
+        self.last_T[name] = T                            # 지도 위 탐지 이름(labels)이 쓴다
         xyz = [round(float(v), 3) for v in T[:3, 3]]
         st["ok"] += 1
         st["last_why"] = ""

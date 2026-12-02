@@ -68,7 +68,10 @@ PRIORITY_CLASSES = {"safety": "ds-safety-high", "mission": "ds-mission", "best_e
 
 #: 기능 칸 — 칸 추가만 한다. 기존 칸의 이름 · 뜻은 바꾸지 않는다
 FUNCTION_KEYS = ("pattern", "criticality", "trigger", "note", "forbid", "stages", "options",
-                 "produces", "consumes", "params", "launcher")
+                 "produces", "consumes", "params", "launcher", "gpu_mb", "gpu_mb_4bit", "ram_mb")
+#: gpu_mb: 모델 선택지(options) 밖에서 기능 자체가 GPU 에 올리는 어림(MB) — 런처가 고를 때 GPU 한도를 넘는지 본다.
+#: gpu_mb_4bit: 4bit 로 줄여 띄울 때 (런처 설정 vlmQuant=4bit). ram_mb: 따로 뜨는 프로세스의 실제 메모리 어림(MB) —
+#: 없으면 stages.server.mem_mb (k3s 요청값이라 넉넉하다)
 FUNCTION_REQUIRED = ("pattern", "criticality", "trigger", "note", "stages")
 NEEDS_KEYS = ("arch", "sensors", "accel", "cores", "robot")
 #: 로봇 능력 (2026-11-30, 사용자 결정 「움직일 수 있는 로봇에만 부여」) — 레지스트리 robots.<소스>.caps 와

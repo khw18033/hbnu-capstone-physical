@@ -67,3 +67,5 @@ def test_yaw_and_camera_defaults(tmp_path):
     assert lz.robot_camera("nobody", tmp_path)["hfov_deg"] == lz.DEFAULT_HFOV
     (tmp_path / "robots.example.json").write_text('{"ep-001": {"source": "ep-001", "camera": {"hfov_deg": 67}}}')
     assert lz.robot_camera("ep-001", tmp_path)["hfov_deg"] == 67.0
+    # 실제 설정: 바닥 로봇은 카메라 높이를 가진다 — 위치 특정이 바닥 제약 PnP 로 높이를 고정한다
+    assert lz.robot_camera("ep-001")["height_m"] == 0.12 and lz.robot_camera("robot1")["height_m"] == 0.3

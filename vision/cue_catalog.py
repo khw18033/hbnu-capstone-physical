@@ -1039,6 +1039,15 @@ def catalog(cfg=None):
             "gpu_mb_targeted": {k: v for k, v in GPU_MB.items()},
             "gpu_mb_base": GPU_MB["base"],
             "gpu_mb_option": dict(OPTION_GPU_MB),
+            # 기능 자체의 어림 — 런처가 기능을 고를 때 GPU · 서버 메모리 한도를 넘는지 본다 (2026-12-02)
+            "fn_gpu_mb": {k: int(f.get("gpu_mb") or 0) for k, f in (_REG.get("functions") or {}).items()
+                          if isinstance(f, dict) and f.get("gpu_mb")},
+            "fn_gpu_mb_4bit": {k: int(f["gpu_mb_4bit"]) for k, f in (_REG.get("functions") or {}).items()
+                               if isinstance(f, dict) and f.get("gpu_mb_4bit")},
+            "fn_ram_mb": {k: int(f.get("ram_mb") or ((f.get("stages") or {}).get("server") or {}).get("mem_mb") or 0)
+                          for k, f in (_REG.get("functions") or {}).items()
+                          if isinstance(f, dict) and (f.get("ram_mb")
+                                                      or ((f.get("stages") or {}).get("server") or {}).get("mem_mb"))},
             "options": option_cues(files, tcfg),
             # 근거 표에서 바꿀 수 있는 근거 모델 — {need: {choices: [{key, note, available}], multi, default}}
             "cue_choices": cue_choices(files, tcfg)}

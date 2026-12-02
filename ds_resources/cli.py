@@ -166,6 +166,30 @@ def load_profile(path):
         return None
 
 
+def stream_urls(plan, sources, host="127.0.0.1", ports=None):
+    """실행 중 볼 수 있는 스트림 주소 줄들 — 소스마다 원본(/stream), 그 소스에 붙은 GPU 모델의 오버레이(/vision?model=),
+    한 화면(/). 데이터 서버(런처가 띄운 server_stream_multi_source.py)가 여는 주소다."""
+    if ports is None:
+        from ds_resources import settings as _st
+        ports = _st.source_ports()
+    models = {}
+    for u in (plan or {}).get("gpu_units") or []:
+        for s in u.get("sources") or []:
+            models.setdefault(s, [])
+            models[s] += [m for m in u.get("models") or [] if m not in models[s]]
+    lines = []
+    for s in sources:
+        port = ports.get(s)
+        if not port:
+            continue
+        base = "http://%s:%d" % (host, port)
+        lines.append("스트림 %-12s 원본     %s/stream" % (s, base))
+        for m in models.get(s, []):
+            lines.append("       %-12s 결과 %-4s %s/vision?model=%s" % ("", m, base, m))
+        lines.append("       %-12s 한 화면  %s/" % ("", base))
+    return lines
+
+
 def brief(p):
     """사람이 읽는 배치 요약 (런처 대화 상자)"""
     plan = p["plan"]
@@ -473,6 +497,8 @@ def main(argv=None):
     log("요청 %s — %s" % (rid, (req.get("mode") or "")))
     print(brief({"plan": req.get("plan") or {}, "mode": req.get("mode"), "basis": "live" if req.get("mode") == "k3s"
                  else "saved", "ok": req.get("mode") == "k3s", "why": ""}) if req.get("plan") else "", flush=True)
+    for line in stream_urls(req.get("plan"), a.sources):
+        log(line)
     code = 0
     try:
         while not stop["flag"]:
@@ -481,6 +507,8 @@ def main(argv=None):
             new = k.replan_if_needed(rid)                # 빠졌던 입력 대기 소스에 영상이 들어옴 → 다시 배치
             if new:
                 log("다시 배치: %s 에서 %s 로" % (rid, new))
+                for line in stream_urls((k.state.data["requests"].get(new) or {}).get("plan"), a.sources):
+                    log(line)
                 rid = new
                 continue
             if nothing_running(rid) and not k.pending_sources(rid):

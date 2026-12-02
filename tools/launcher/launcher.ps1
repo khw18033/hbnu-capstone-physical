@@ -120,6 +120,12 @@ $Str = @{
     l_lang       = @{ ko = "한국어"; en = "English" }
     b_plan       = @{ ko = "배치 미리보기"; en = "Preview the plan" }
     b_run        = @{ ko = "실행"; en = "Run" }
+    b_apply      = @{ ko = "변경"; en = "Apply" }
+    m_over_gpu   = @{ ko = "이 기능을 더하면 GPU 메모리가 모자랍니다.`n예상 {0:0.0} GB, 쓸 수 있는 {1:0.0} GB`n`n다른 기능을 끄거나, 상황 분석(VLM)은 런처 설정 vlmQuant=4bit 로 줄여 주세요."; en = "Adding this feature would run out of GPU memory.`nExpected {0:0.0} GB, available {1:0.0} GB`n`nTurn off another feature, or set vlmQuant=4bit for scene analysis (VLM)." }
+    m_over_ram   = @{ ko = "이 기능을 더하면 서버 메모리가 모자랍니다.`n예상 {0:0.0} GB, 쓸 수 있는 {1:0.0} GB`n`n다른 기능을 꺼 주세요."; en = "Adding this feature would run out of server memory.`nExpected {0:0.0} GB, available {1:0.0} GB`n`nTurn off another feature." }
+    n_ram_of     = @{ ko = "예상 메모리 {0} / {1} GB"; en = "Est. RAM {0} / {1} GB" }
+    s_pending    = @{ ko = "● 실행 중, 바뀐 설정이 있습니다. 「변경」을 누르면 소스 · 기능 · 배치를 다시 띄웁니다"; en = "● Running, settings changed. Press Apply to restart sources, functions and placement" }
+    s_applied_none = @{ ko = "● 실행 중, 바꿀 것이 없습니다"; en = "● Running, nothing to apply" }
     b_prev       = @{ ko = "이전"; en = "Back" }
     b_next       = @{ ko = "다음"; en = "Next" }
     b_reset      = @{ ko = "선택 지우기"; en = "Clear picks" }
@@ -656,6 +662,69 @@ function Chosen-MB {
     }
     return $mb
 }
+# ---- 고를 때 자원 한도 (2026-12-02) — GPU · 서버 메모리가 모자랄 것 같으면 기능을 더 고르지 못하게 한다
+# GPU  = 비전 프로세스(기본 + 고른 모델, Chosen-MB) + 따로 뜨는 기능(트윈 · VLM 등, 레지스트리 functions.<기능>.gpu_mb)
+# 메모리 = 비전 프로세스(고른 모델 기능 중 가장 큰 server mem_mb, 한 프로세스라 더하지 않음) + 따로 뜨는 기능의 ram_mb
+# 한도 = 서버 GPU 전체 − 여유 $GpuSpareMB, WSL 메모리 전체 − $RamSpareMB. 모르면 막지 않는다
+$RamSpareMB = 4096
+function Vlm-Quant4 { return ([string](Pick-Setting "DS_VLM_QUANT" "vlmQuant" { "" }) -match '4bit') }
+function Fn-ExtraMB {
+    $mb = 0
+    foreach ($fn in (Chosen-Functions)) {
+        $v = $cat.fn_gpu_mb.$fn
+        if ($null -eq $v) { continue }
+        $q = $cat.fn_gpu_mb_4bit.$fn
+        if ($fn -eq "vlm" -and $null -ne $q -and (Vlm-Quant4)) { $v = $q }
+        $mb += [int]$v
+    }
+    return $mb
+}
+function Need-GpuMB {
+    $mb = Fn-ExtraMB
+    if ((Chosen-Models).Count) { $mb += [int]$cat.gpu_mb_base + (Chosen-MB) }
+    return $mb
+}
+function Need-RamMB {
+    $vis = 0; $sep = 0
+    foreach ($fn in (Chosen-Functions)) {
+        $v = [int]$cat.fn_ram_mb.$fn
+        if ($null -ne $cat.fn_gpu_mb.$fn) { $sep += $v } elseif (Fn-Model $fn) { $vis = [Math]::Max($vis, $v) }
+    }
+    return $vis + $sep
+}
+function Ram-CapMB {
+    if ($null -eq $script:RamTotalMB) {
+        $script:RamTotalMB = 0
+        try {
+            $t = Invoke-Wsl @("grep", "MemTotal", "/proc/meminfo")
+            if ($t -match '(\d+)') { $script:RamTotalMB = [int]([long]$Matches[1] / 1024) }
+        } catch { }
+    }
+    if ($script:RamTotalMB -le 0) { return 0 }
+    return [Math]::Max(0, $script:RamTotalMB - $RamSpareMB)
+}
+function Over-Limit {
+    # 한도를 넘으면 사람이 읽는 까닭, 아니면 $null
+    $g = Need-GpuMB
+    if ($script:GpuTotalMB -and $g -gt ($script:GpuTotalMB - $GpuSpareMB)) {
+        return ((L "m_over_gpu") -f ($g / 1024.0), (($script:GpuTotalMB - $GpuSpareMB) / 1024.0))
+    }
+    $cap = Ram-CapMB
+    $r = Need-RamMB
+    if ($cap -gt 0 -and $r -gt $cap) { return ((L "m_over_ram") -f ($r / 1024.0), ($cap / 1024.0)) }
+    return $null
+}
+function Guard-Limit([scriptblock]$undo) {
+    # 방금 바꾼 선택이 한도를 넘고, 바꾸기 전보다 더 쓰게 됐으면 되돌린다. 되돌렸으면 $true
+    $why = Over-Limit
+    if (-not $why) { return $false }
+    if ((Need-GpuMB) -le $script:GuardGpu -and (Need-RamMB) -le $script:GuardRam) { return $false }   # 줄이는 쪽은 막지 않는다
+    & $undo
+    if (-not $env:DS_LAUNCHER_SELFTEST) { [void][System.Windows.Forms.MessageBox]::Show($why, (L "d_title")) }
+    Set-Status ($why -split "`n")[0]
+    return $true
+}
+function Guard-Mark { $script:GuardGpu = Need-GpuMB; $script:GuardRam = Need-RamMB }
 
 # ---- 부품 (2026-11-27) — tools/launcher/parts/*.ps1 을 이름순으로 불러온다. 부품은 함수 · 화면 글($Str 에 더하기)만
 # 정의하고, 본문이 정해진 자리(Part-Hook)에서 부른다. 부품마다 PartTest-<이름> 함수를 두면 자체 시험이 결과를 싣는다
@@ -703,12 +772,20 @@ $tabs.Location = New-Object System.Drawing.Point(8, 8)
 $tabs.Size = New-Object System.Drawing.Size(1164, 572)
 $tabs.Anchor = "Top, Bottom, Left, Right"
 $form.Controls.Add($tabs)
-$pfPanel.Add_SizeChanged({
+# 탭 자리 — 위는 점검 배너 아래, 아래는 창 바닥에서 「이전 · 다음 · 실행」 줄만큼 위.
+# 예전에는 탭의 지금 바닥을 기준으로 다시 맞춰, 창이 최소화된 틈에 배너가 바뀌면 탭이 창보다 길어져
+# 아래 단추를 덮었다 (2026-12-02). 창 크기가 바뀔 때마다 같은 셈으로 맞춘다
+$TabsFootPx = 60
+function Fit-Tabs {
+    if ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized) { return }
+    $h = $form.ClientSize.Height
+    if ($h -lt 300) { return }
     $top = $(if ($pfPanel.Height -gt 0) { $pfPanel.Bottom + 4 } else { 8 })
-    $bottom = $tabs.Bottom
     $tabs.Top = $top
-    $tabs.Height = [Math]::Max(200, $bottom - $top)
-})
+    $tabs.Height = [Math]::Max(200, $h - $TabsFootPx - $top)
+}
+$pfPanel.Add_SizeChanged({ Fit-Tabs })
+$form.Add_Resize({ Fit-Tabs })
 function New-Tab($text) {
     $p = New-Object System.Windows.Forms.TabPage; $p.Text = $text; $tabs.TabPages.Add($p)
     # 탭 안 크기를 미리 맞춘다 — 창을 띄우기 전에는 탭 쪽이 작은 기본 크기라, 그대로 두면 Anchor 를 건 컨트롤이 창을 띄울 때 크게 부푼다
@@ -2251,11 +2328,14 @@ function Update-GpuTotal {
     # 왼쪽 아래 「예상 GPU a / b GB」 — a = 프로세스 기본 + 고른 기능(Start-Vision 의 셈), b = 서버 GPU 전체(cli places). 풀이는 풍선말
     if ($null -eq $gpuTotal) { return }
     $base = [int]$cat.gpu_mb_base
-    $add = Chosen-MB
-    $mb = $(if ((Chosen-Models).Count) { $base + $add } else { 0 })
+    $add = (Chosen-MB) + (Fn-ExtraMB)                  # 따로 뜨는 기능(트윈 · VLM)의 몫까지
+    $mb = Need-GpuMB
     $a = "{0:0.0}" -f ($mb / 1024.0)
     if ($script:GpuTotalMB) { $gpuTotal.Text = (L "n_gpu_of") -f $a, ("{0:0.0}" -f ($script:GpuTotalMB / 1024.0)) }
     else { $gpuTotal.Text = (L "n_gpu_gb") -f $a }
+    $cap = Ram-CapMB
+    if ($cap -gt 0) { $gpuTotal.Text += "   " + ((L "n_ram_of") -f ("{0:0.0}" -f ((Need-RamMB) / 1024.0)), ("{0:0.0}" -f ($cap / 1024.0))) }
+    $gpuTotal.ForeColor = $(if (Over-Limit) { [System.Drawing.Color]::Firebrick } else { [System.Drawing.SystemColors]::ControlText })
     $modelTip.SetToolTip($gpuTotal, ((L "n_total") -f $base, $add, ($base + $add)))
     [void](Part-Hook "MatchFoot" @($gMatch))           # 중복 알림 줄 (부품 50_workgraph)
 }
@@ -2549,7 +2629,12 @@ function Get-Model($opt) {
 }
 function On-FnModel($cb) {
     if ($script:Building) { return }
+    Guard-Mark
+    $was = $script:FnModel[$cb.Tag.fn]
     $script:FnModel[$cb.Tag.fn] = @($cb.Tag.opts)[$cb.SelectedIndex]
+    if (Guard-Limit { $script:FnModel[$cb.Tag.fn] = $was; $script:Building = $true
+                      $i = [Array]::IndexOf(@($cb.Tag.opts), (Fn-Model $cb.Tag.fn)); if ($i -ge 0) { $cb.SelectedIndex = $i }
+                      $script:Building = $false }) { return }
     $script:SelFn = $cb.Tag.fn
     Build-Match
     Build-CueTable
@@ -2561,7 +2646,10 @@ function On-FnPick($chk) {
     # 기능 선택 — 켜면 지금 켠 소스 전부에, 끄면 전부 뗀다 (소스마다 따로 고르는 것은 오른쪽 칸)
     if ($script:Building) { return }
     $fn = $chk.Tag.fn
+    Guard-Mark
+    $was = @($script:FnSrc[$fn])
     $script:FnSrc[$fn] = $(if ($chk.Checked) { @(On-All) } else { @() })
+    if (Guard-Limit { $script:FnSrc[$fn] = $was; $script:Building = $true; $chk.Checked = -not $chk.Checked; $script:Building = $false }) { return }
     $script:SelFn = $fn
     Build-Match
     Build-CueTable
@@ -2576,12 +2664,15 @@ function On-FnSource($chk) {
     $fn = $chk.Tag.fn
     $src = $chk.Tag.src
     $now = @($script:FnSrc[$fn])
+    Guard-Mark
+    $was = @($now)
     if ($chk.Checked) {
         if ($now -notcontains $src) { $now += $src }
     } else {
         $now = @($now | Where-Object { $_ -ne $src })
     }
     $script:FnSrc[$fn] = @($now)
+    if (Guard-Limit { $script:FnSrc[$fn] = $was; $script:Building = $true; $chk.Checked = -not $chk.Checked; $script:Building = $false }) { return }
     $script:SelFn = $fn
     Build-Match
     Build-CueTable
@@ -3312,7 +3403,8 @@ function Load-Sources {
     $txt = Invoke-Wsl @($PyWsl, "tools/source_probe.py", "--json")
     Set-Status $(if ($script:Running) { L "s_running" } else { "" })
     $r = From-Json $txt
-    if ($null -eq $r) { $srcState.Text = (L "m_probe_fail"); return }
+    # 결과가 비어도 실패로 본다 — 빈 결과로 넘어가면 연결 안 된 소스까지 전부 고를 수 있게 남는다 (2026-12-02)
+    if ($null -eq $r -or @($r.sources).Count -eq 0) { $srcState.Text = (L "m_probe_fail"); return }
     $script:SrcProbe = @{}
     foreach ($x in @($r.sources)) { $script:SrcProbe[$x.source] = $x }
     $live = @()
@@ -3426,6 +3518,7 @@ $run.Location = New-Object System.Drawing.Point(1090, 592)
 $run.Anchor = "Bottom, Right"
 $form.Controls.Add($run)
 $form.AcceptButton = $run
+foreach ($c in @($langBox, $prevBtn, $nextBtn, $run)) { if ($c) { $c.BringToFront() } }   # 아래 줄은 늘 탭 위에
 
 function Step-Usable($i) {
     # 지금은 건너뛸 단계가 없다 — 옛 지정 클래스 단계(고르지 않으면 건너뛰던 것)는 기능 단계 상세로 들어갔다 (2026-11-27).
@@ -3468,6 +3561,7 @@ function Apply-Language {
     Build-Manual
     Sync-Enabled
     Update-Nav
+    Sync-RunBtn
     if (-not $script:Busy) { Set-Status $(if ($script:Running) { L "s_running" } else { "" }) }
 }
 
@@ -3497,6 +3591,7 @@ function Current-Config {
         server = (($on -join " ") + "|" + $cam.SelectedItem + "|" + $sliceOn.Checked)
         slice  = ($sliceOn.Checked.ToString() + "|" + $sliceU.Text.Trim())
         vision = ($visOn.Checked.ToString() + "|" + ((Chosen-Models) -join " ") + "|" + ($onAll -join " ") + "|" + (Vision-Groups-Key) + "|" + $orchOn.Checked + "|" + (Match-Key) + "|" + (Pin-Key))
+        fn     = ((Functions-Args) + "|" + (($script:FnModel.Keys | Sort-Object | ForEach-Object { "{0}={1}" -f $_, $script:FnModel[$_] }) -join ";"))
         on = $on; onAll = $onAll
     }
 }
@@ -3645,6 +3740,7 @@ function Set-Status($text, $busy = $false) {
 
 function Check-Inputs($cfg) {
     if ($cfg.on.Count -eq 0) { return (L "m_need_source") }
+    if ($visOn.Checked) { $over = Over-Limit; if ($over) { return $over } }   # GPU · 메모리 한도 (고를 때도 막지만 저장된 선택으로 열었을 때)
     if ($visOn.Checked -and (Chosen-Functions).Count -eq 0) { return (L "m_need_model") }
     if ($visOn.Checked -and ((Chosen-Models) -contains "targeted") -and (Checked-Targets).Count -eq 0) { return (L "m_need_target") }
     if ($sliceOn.Checked -and ($cfg.on -notcontains "cam360")) { return (L "m_need_cam360") }
@@ -3776,7 +3872,7 @@ function Start-All {
     if ($visOn.Checked) { Start-Sleep -Seconds ([Math]::Max(0, $VisionDelay - $waited)); Start-Vision $cfg }
     $script:Applied = $cfg
     $script:Running = $true
-    $run.Visible = $false
+    Sync-RunBtn
     Set-Status (L "s_running")
     Part-Hook "StatusStart"                            # 실행 상태 칸을 바로 한 번 읽는다 (부품 20_status)
 }
@@ -3785,43 +3881,88 @@ function Start-All {
 $debounce = New-Object System.Windows.Forms.Timer
 $debounce.Interval = 1000
 $debounce.Add_Tick({ $debounce.Stop(); Apply-Changes })
+# 실행 중 바꾸기 — 대상 · 근거 · 오버레이처럼 프로필로 바로 반영되는 것은 1초 뒤 저절로,
+# 소스 · 기능 · 배치처럼 창(프로세스)을 다시 띄워야 하는 것은 모아 두었다가 「변경」 단추로 (Draft → Apply)
+function Needs-Restart($cfg, $old) {
+    if ($null -eq $old) { return $true }
+    if ($cfg.server -ne $old.server -or $cfg.slice -ne $old.slice -or $cfg.fn -ne $old.fn) { return $true }
+    $o = $old.vision -split "\|"; $n = $cfg.vision -split "\|"
+    foreach ($i in @(0, 1, 2, 4, 5, 6)) { if ($o[$i] -ne $n[$i]) { return $true } }   # 3 = 대상 · 거리 (프로필로 반영)
+    return $false
+}
+function Sync-RunBtn {
+    # 실행 전 「실행」, 실행 중에는 「변경」 — 다시 띄울 바뀐 설정이 있을 때만 누를 수 있다
+    $run.Visible = $true
+    if ($script:Running) {
+        $run.Text = (L "b_apply")
+        $run.Enabled = [bool]$script:Pending
+        $run.BackColor = $(if ($script:Pending) { [System.Drawing.Color]::FromArgb(255, 214, 102) } else { [System.Drawing.SystemColors]::Control })
+    } else {
+        $run.Text = (L "b_run")
+        $run.Enabled = $true
+        $run.BackColor = [System.Drawing.SystemColors]::Control
+        $run.UseVisualStyleBackColor = $true
+    }
+}
 function Changed {
     if ($script:Building) { return }
     Sync-Enabled
     if (-not $script:Running) { return }
-    $debounce.Stop(); $debounce.Start()
+    $cfg = Current-Config
+    if (Needs-Restart $cfg $script:Applied) {
+        $script:Pending = $true
+        $debounce.Stop()
+        Sync-RunBtn
+        Set-Status (L "s_pending")
+        return
+    }
+    $script:Pending = $false
+    Sync-RunBtn
+    $debounce.Stop(); $debounce.Start()                  # 프로필만 바뀜 — 저절로
 }
-function Apply-Changes {
+function Run-Click {
+    if ($script:Running) { Apply-Changes $true } else { Start-All }
+}
+function Apply-Changes([bool]$restart = $false) {
     if (-not $script:Running) { return }
     $cfg = Current-Config
     $why = Check-Inputs $cfg
     if ($why) { Set-Status $why; return }
+    $old = $script:Applied
+    $need = Needs-Restart $cfg $old
+    if ($need -and -not $restart) { $script:Pending = $true; Sync-RunBtn; Set-Status (L "s_pending"); return }
     Save-Settings
     Write-Profile
-    $old = $script:Applied
-    if ($cfg.server -ne $old.server) {
-        Set-Status (L "s_restarting_server") $true
-        Stop-Windows (@(Vision-Names) + @("ds_slice", "ds_server"))
-        Start-Server $cfg
-        if ($sliceOn.Checked) { Start-Sleep -Seconds $SliceDelay; Start-Slice }
-        if ($visOn.Checked) { Start-Sleep -Seconds $VisionDelay; Start-Vision $cfg }
-    } else {
-        if ($cfg.slice -ne $old.slice) {
-            Stop-Windows @("ds_slice")
-            if ($sliceOn.Checked) { Start-Slice }
-        }
-        if ($cfg.vision -ne $old.vision) {
-            # 대상 · 거리만 바뀐 것은 프로필로 반영된다 — 모델 · 기기 · 켜기가 바뀐 것만 창을 다시 띄운다
-            $oldv = $old.vision -split "\|"; $newv = $cfg.vision -split "\|"
-            if ($oldv[0] -ne $newv[0] -or $oldv[1] -ne $newv[1] -or $oldv[2] -ne $newv[2] -or $oldv[4] -ne $newv[4]) {
+    if ($need) {
+        $run.Enabled = $false
+        if ($cfg.server -ne $old.server) {
+            Set-Status (L "s_restarting_server") $true
+            Stop-Windows (@(Vision-Names) + @("ds_slice", "ds_server"))
+            Start-Server $cfg
+            if ($sliceOn.Checked) { Start-Sleep -Seconds $SliceDelay; Start-Slice }
+            if ($visOn.Checked) { Start-Sleep -Seconds $VisionDelay; Start-Vision $cfg }
+        } else {
+            if ($cfg.slice -ne $old.slice) {
+                Stop-Windows @("ds_slice")
+                if ($sliceOn.Checked) { Start-Slice }
+            }
+            $o = $old.vision -split "\|"; $n = $cfg.vision -split "\|"
+            $visChanged = $cfg.fn -ne $old.fn
+            foreach ($i in @(0, 1, 2, 4, 5, 6)) { if ($o[$i] -ne $n[$i]) { $visChanged = $true } }
+            if ($visChanged) {
                 Set-Status (L "s_restarting_vision") $true
                 Stop-Windows (Vision-Names)
                 if ($visOn.Checked) { Start-Vision $cfg }
             }
         }
+        Part-Hook "StatusStart"
+    } elseif ($restart) {
+        Set-Status (L "s_applied_none")
     }
     $script:Applied = $cfg
-    Set-Status (L "s_running")
+    $script:Pending = $false
+    Sync-RunBtn
+    if (-not $restart -or $need) { Set-Status (L "s_running") }
 }
 
 # ---- 비전이 남긴 반영 결과(틀린 프로필이면 이유)를 상태 줄에
@@ -3863,7 +4004,7 @@ $sliceOn.Add_CheckedChanged({ Build-Match; Changed })
 $sliceU.Add_Leave({ Changed })
 $visOn.Add_CheckedChanged({ Build-Overlay; Build-CueTable; Build-CueBoxes; Build-Match; Update-Nav; Changed })
 foreach ($c in $featChecks.Values) { $c.Add_CheckedChanged({ Changed }) }
-$run.Add_Click({ Start-All })
+$run.Add_Click({ Run-Click })
 $orchOn.Add_CheckedChanged({ Build-Manual; Sync-Enabled; Changed })
 # 한 단어로 줄인 것들의 뜻은 풍선말에 둔다 (화면 글은 짧게, 뜻은 잃지 않게 — 2026-11-26)
 $manualTip.SetToolTip($orchOn, (L "t_orch"))
@@ -3911,7 +4052,7 @@ $alive = Mine-Names
 if ($alive.Count -gt 0) {
     $script:Running = $true
     $script:Applied = Current-Config
-    $run.Visible = $false
+    Sync-RunBtn
     $status.Text = (L "s_running")
 }
 
@@ -4212,14 +4353,14 @@ function E2E-Test {
     "after 45s: " + ((Running-Names) -join ",")
     if ($orchOn.Checked) { "orchestrator: " + (Invoke-Wsl @("./venv/bin/python", "-m", "ds_resources.cli", "status")) }
     $distOn.Checked = $false
-    Apply-Changes
+    Apply-Changes $true
     "applied distance off; status=" + $status.Text
     Start-Sleep -Seconds 15
     $f = Get-ChildItem -Path $Here -Filter "status_*.json" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     "vision status: " + (Get-Content $f.FullName -Raw -Encoding UTF8)
     "still running: " + ((Running-Names) -join ",")
     Pick-Function "object_detect" "yoloe" @(@(On-All)[0])
-    Apply-Changes
+    Apply-Changes $true
     Start-Sleep -Seconds 5
     "after adding yoloe (vision restarted): " + ((Running-Names) -join ",")
     Start-Sleep -Seconds 40

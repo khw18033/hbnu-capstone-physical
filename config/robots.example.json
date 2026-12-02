@@ -271,7 +271,8 @@
    "model": "fisheye",
    "fov_deg": 190,
    "center": "auto",
-   "out_fov_deg": 100
+   "out_fov_deg": 100,
+   "height_m": 0.3
   }
  },
  "ep-001": {

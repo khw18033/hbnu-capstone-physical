@@ -135,7 +135,9 @@ _STARTED = []
 def _ssh(host, cmd, timeout=20):
     import subprocess
     user = os.environ.get("DS_PI_USER", "physical")
-    return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "%s@%s" % (user, host), cmd],
+    # accept-new: 처음 보는 기기는 키를 등록하고 접속, 키가 바뀐 기기는 거부한다
+    return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "StrictHostKeyChecking=accept-new",
+                           "%s@%s" % (user, host), cmd],
                           capture_output=True, text=True, timeout=timeout)
 
 

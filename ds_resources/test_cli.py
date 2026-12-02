@@ -42,3 +42,23 @@ def test_plan_json_adds_nodes_and_keeps_old_keys():
     assert [n["name"] for n in j["nodes"]] == ["wsl", "pi13"]
     assert j["nodes"][0]["gpu"]["total_mb"] == 8192 and "gpu" not in j["nodes"][1] and j["nodes"][1]["stale"] is True
     assert "snapshot" not in j                                           # 비용 표 같은 속내는 싣지 않는다
+
+
+def test_stream_urls_lists_raw_and_model_overlays():
+    from ds_resources import cli as _cli
+    plan = {"gpu_units": [{"models": ["yoloe"], "sources": ["cam360"]}]}
+    lines = _cli.stream_urls(plan, ["cam360", "robot1", "unknown"], ports={"cam360": 10001, "robot1": 10003})
+    text = "\n".join(lines)
+    assert "http://127.0.0.1:10001/stream" in text
+    assert "http://127.0.0.1:10001/vision?model=yoloe" in text
+    assert "http://127.0.0.1:10003/stream" in text and "10003/vision" not in text
+    assert "unknown" not in text
+
+
+def test_source_ports_match_server_table():
+    import re
+    from pathlib import Path
+    from ds_resources import settings
+    txt = (Path(__file__).resolve().parents[1] / "server_stream_multi_source.py").read_text(encoding="utf-8")
+    block = re.search(r"^SOURCES\s*=\s*\{(.*?)\}", txt, re.S | re.M).group(1)
+    assert {k: int(v) for k, v in re.findall(r'"([\w\-]+)"\s*:\s*(\d+)', block)} == settings.SOURCE_PORTS

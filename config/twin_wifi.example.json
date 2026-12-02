@@ -1,0 +1,10 @@
+{
+  "comment": "Wi-Fi AP 위치 (트윈 지도 좌표, m). 지도 원점은 첫 고정 카메라 바로 아래 바닥, x 는 그 카메라 정면, z 는 위. bssid 는 기기에서 본 AP 주소(소문자). AP 셋 이상이 잡히면 신호로 기기 위치를 추정한다. 실제 파일은 config/twin_wifi.json (깃에 올리지 않음)",
+  "tx_dbm_1m": -40,
+  "path_loss_n": 2.7,
+  "aps": [
+    {"name": "AP 1", "bssid": "aa:bb:cc:dd:ee:01", "xyz": [2.0, 1.0, 2.2]},
+    {"name": "AP 2", "bssid": "aa:bb:cc:dd:ee:02", "xyz": [-3.0, 2.5, 2.2]},
+    {"name": "AP 3", "bssid": "aa:bb:cc:dd:ee:03", "xyz": [1.0, -4.0, 2.2]}
+  ]
+}

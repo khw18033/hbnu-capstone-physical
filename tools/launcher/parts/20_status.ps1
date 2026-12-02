@@ -253,7 +253,8 @@ function Hook-StopRun([bool]$ask = $true) {
     }
     $script:Running = $false
     $script:Applied = $null
-    $run.Visible = $true
+    $script:Pending = $false
+    if (Get-Command Sync-RunBtn -CommandType Function -ErrorAction SilentlyContinue) { Sync-RunBtn } else { $run.Visible = $true }
     Set-Status ""
     Hook-StatusStart                        # 빈 상태를 바로 한 번 그린다
     return $true

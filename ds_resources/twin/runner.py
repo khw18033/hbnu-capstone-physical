@@ -12,6 +12,9 @@
 - Redis: XADD twin_stream:<zone> (필드 data=JSON, MAXLEN ~ 200), 하트비트 SET twin_telemetry:<zone>:<source> (EX 10).
   --snapshot-every 초마다(기본 30) kind=snapshot 도 낸다 — 늦게 붙은 창이 거기서부터 쌓는다. 끝날 때도 snapshot 1 번.
   Redis 가 없거나 끊겨도 지도는 계속 만든다(경고만).
+- 관제 부가 메시지(Redis 가 있을 때): --hud-every 초마다 kind "hud"(소스 fps · 지연 · GPU · 복셀, hud.py),
+  --coverage-every 초마다 kind "coverage"(바닥 칸별 보인 횟수, coverage.py — --labels 의 시야로),
+  --zones 파일이 있으면 탐지 이름이 날 때마다 kind "zones"(구역 경보, zones.py).
 - 끝나면 <out>/map.ply · summary.json.
 """
 from __future__ import annotations
@@ -81,15 +84,43 @@ class Publisher:
             pass
 
 
-def fit_floor(rig_points, up_hint, max_range=None):
+FLOOR_ITERS = 5000      # RANSAC 시도 — 1000 이면 360 지도에서 책상 · 기운 면을 바닥으로 잡는 일이 잦았다(시드마다 0.78~1.85 m)
+
+
+def _label_cam(prov, calib):
+    """탐지 이름용 카메라 모델 — 360 은 등장방형, RealSense 는 컬러 보정값(탐지 해상도에 맞춰 비례)"""
+    if getattr(prov, "name", "") == "mono360_depth":
+        return {"kind": "pano"}
+    c = (calib or {}).get("color") if isinstance(calib, dict) else None
+    return {"kind": "pinhole", "intr": c if isinstance(c, dict) and "fx" in c else None, "hfov_deg": 87.0}
+
+
+LOW_BAND_PCT, LOW_BAND_M, LOW_BAND_RANGE_M = 97.0, 0.25, 8.0
+
+
+def fit_floor(rig_points, up_hint, max_range=None, max_tilt_deg=40.0, iters=FLOOR_ITERS, lowest_band=False):
     """rig 좌표 점들로 바닥 → (T_map_rig, normal, d, inlier_ratio). max_range: 이보다 먼 점은 빼고 맞춘다
     (깊이 오차가 거리² 로 커져 먼 바닥이 휘어 보인다)."""
     pts = np.concatenate(rig_points, axis=0) if rig_points else np.zeros((0, 3))
+    if lowest_band and len(pts):
+        # 수평인 카메라(360): 바닥은 가장 낮은 면이다 — 카메라 아래 깊이의 97 백분위 ±0.25 m 띠의 점으로만 맞춘다.
+        # 전체로 맞추면 책상 · 기운 면을 바닥으로 잡아 시드마다 0.6~1.9 m 로 흔들렸다(같은 자리 녹화본 셋)
+        up = np.asarray(up_hint, np.float64)
+        up = up / np.linalg.norm(up)
+        P = pts[np.linalg.norm(pts, axis=1) <= LOW_BAND_RANGE_M]
+        below = -(P @ up)
+        h = np.percentile(below, LOW_BAND_PCT)
+        band = P[np.abs(below - h) < LOW_BAND_M]
+        if len(band) >= 1000:
+            n, d, ratio = geometry.fit_floor_plane(band, up_hint=up_hint, max_tilt_deg=max_tilt_deg, iters=iters)
+            near = pts[np.linalg.norm(pts, axis=1) <= (max_range or LOW_BAND_RANGE_M)]
+            ratio = float((np.abs(near @ n + d) < 0.03).mean()) if len(near) else ratio
+            return geometry.T_map_cam_from_floor(n, d), n, d, ratio
     if max_range:
         near = pts[np.linalg.norm(pts, axis=1) <= max_range]
         if len(near) >= 1000:
             pts = near
-    n, d, ratio = geometry.fit_floor_plane(pts, up_hint=up_hint)
+    n, d, ratio = geometry.fit_floor_plane(pts, up_hint=up_hint, max_tilt_deg=max_tilt_deg, iters=iters)
     return geometry.T_map_cam_from_floor(n, d), n, d, ratio
 
 
@@ -157,6 +188,10 @@ def run(args, log=print):
     T_map_rig = None
     floor = {}
     pending = []                     # 바닥이 정해지기 전의 장 (rig 점과 함께)
+    win = args.window if getattr(args, "window", -1) >= 0 else (5 if args.live else 0)
+    from collections import deque
+    recent = deque(maxlen=win or None)   # --fusion none: 최근 장 (창이 있으면 이것으로 지도를 다시 짓는다)
+    since_build = 0
     proc_ms, growth, fuse_ms = [], [], []
     fuser = None
     last_frame = None
@@ -184,7 +219,9 @@ def run(args, log=print):
 
     def set_floor(rig, n_used, ts):
         nonlocal T_map_rig, floor
-        T_map_rig, nrm, d, ratio = fit_floor(rig, up_hint, args.floor_range)
+        T_map_rig, nrm, d, ratio = fit_floor(rig, up_hint, args.floor_range,
+                                             max_tilt_deg=getattr(prov, "floor_max_tilt_deg", 40.0),
+                                             lowest_band=getattr(prov, "floor_lowest_band", False))
         floor = {"normal_rig": [round(float(v), 5) for v in nrm], "d_m": round(d, 4),
                  "camera_height_m": round(d, 4), "inlier_ratio": round(ratio, 4),
                  "frames_used": n_used, "T_map_rig": np.round(T_map_rig, 6).tolist()}
@@ -242,9 +279,132 @@ def run(args, log=print):
         refresh_keyframes(fused_frame)
         step_extras()
 
+    labeler, lab_at = None, [0.0]
+    if getattr(args, "labels", False) and pub.r is not None:
+        from ds_resources.twin import labels as lb
+        cams = {source: _label_cam(prov, calib)}
+        for ex in extras:
+            cams[ex.name] = _label_cam(ex.prov, getattr(ex.prov, "calib", None))
+        if loc is not None:
+            for name in loc.robots:
+                cams[name] = {"kind": "pinhole", "hfov_deg": loc.cams[name]["hfov_deg"]}
+
+        def _poses():
+            out = {}
+            if T_map_rig is not None:
+                out[source] = T_map_rig
+            for ex in extras:
+                if ex.T is not None:
+                    out[ex.name] = ex.T
+            if loc is not None:
+                out.update(loc.last_T)
+            return out
+
+        def _points():
+            xyz = tmap.voxels()[0]
+            return xyz[::max(1, len(xyz) // 300000)].astype(np.float64)
+        frame_urls = dict(x.split("=", 1) for x in (getattr(args, "frames", None) or []) if "=" in x)
+        try:
+            labeler = lb.Labeler(pub.r, cams, _poses, _points, pub.send, log=log, frame_urls=frame_urls)
+        except TypeError:                                   # frame_urls 를 모르는 예전 Labeler
+            labeler = lb.Labeler(pub.r, cams, _poses, _points, pub.send, log=log)
+        log("지도 위 탐지 이름: %s" % ", ".join(sorted(cams)))
+
+    zones_cfg = load_zones(getattr(args, "zones", None), log=log)
+    hud_at, cov_at = [time.time()], [time.time()]          # 첫 상태판도 한 간격 뒤 (지도 메시지가 먼저)
+
+    def hud_sources():
+        out = [source] + [ex.name for ex in extras]
+        if loc is not None:
+            out += list(loc.robots)
+        return out
+
+    wifi_col, wifi_at = None, [0.0]
+    if getattr(args, "wifi", None) is not None and pub.r is not None:
+        try:
+            from ds_resources import settings as _st
+            from ds_resources.twin import wifi as wf
+            known = _st.load_hosts()
+            want = args.wifi or hud_sources()
+            hosts = {}
+            for w in want:
+                name, _, host = w.partition("=")
+                host = host or known.get(name)
+                if host:
+                    hosts[name] = host
+            if hosts:
+                wifi_aps, wifi_model = wf.load_aps(args.wifi_aps)
+                wifi_col = wf.Collector(hosts, every=args.wifi_every, r=pub.r, log=log).start()
+                log("Wi-Fi 신호: %s%s" % (", ".join(sorted(hosts)),
+                                          " (AP %d개로 위치 추정)" % len(wifi_aps) if wifi_aps else " (AP 위치 없음 — 신호와 AP 거리만)"))
+        except Exception as e:  # noqa: BLE001
+            log("Wi-Fi 신호 시작 실패: %s" % e)
+
+    def step_side():
+        """상태판 · 바닥 칸 · 구역 경보 · Wi-Fi (Redis 가 있을 때만, 실패해도 지도는 계속)"""
+        if pub.r is None:
+            return
+        now = time.time()
+        if wifi_col is not None and wifi_col.latest and now - wifi_at[0] >= max(1.0, args.wifi_every):
+            wifi_at[0] = now
+            try:
+                from ds_resources.twin import wifi as wf
+                wmsg = wf.message(dict(wifi_col.latest), wifi_aps, wifi_model, args.wifi_show_ssid)
+                poses = {}                                  # 지도에 놓인 기기는 그 자리에 신호 표시를 단다
+                if T_map_rig is not None:
+                    poses[source] = T_map_rig
+                for ex in extras:
+                    if ex.T is not None:
+                        poses[ex.name] = ex.T
+                if loc is not None:
+                    poses.update(getattr(loc, "last_T", {}) or {})
+                fixed = wf.load_devices(args.wifi_aps)          # 설정 파일에 적은 기준점(특징점 매칭으로 찾은 고정 기기 자리)
+                for d in wmsg["devices"]:
+                    if d["source"] in poses:
+                        d["at"] = [round(float(v), 3) for v in np.asarray(poses[d["source"]])[:3, 3]]
+                    elif d["source"] in fixed:
+                        d["at"] = fixed[d["source"]]
+                pub.send(dict(wmsg, zone=args.zone))
+            except Exception as e:  # noqa: BLE001
+                log("Wi-Fi 신호 실패: %s" % e)
+        every = getattr(args, "hud_every", 0.0) or 0.0
+        if every > 0 and now - hud_at[0] >= every:
+            hud_at[0] = now
+            try:
+                from ds_resources.twin import hud
+                pub.send(dict(hud.collect(pub.r, hud_sources(), tmap, n_frames, extras, loc), zone=args.zone))
+            except Exception as e:  # noqa: BLE001 — 상태판은 지도를 막지 않는다
+                log("상태판 실패: %s" % e)
+        every = getattr(args, "coverage_every", 0.0) or 0.0
+        last = getattr(labeler, "last", None) if labeler is not None else None
+        if every > 0 and last and now - cov_at[0] >= every:
+            cov_at[0] = now
+            try:
+                from ds_resources.twin import coverage
+                vx, _vc, vs = tmap.voxels()
+                msg = coverage.compute(last.get("views") or [], vx.astype(np.float64), src=vs,
+                                       src_names=list(getattr(tmap, "_srcs", [])))
+                if msg:
+                    pub.send(msg)
+            except Exception as e:  # noqa: BLE001
+                log("바닥 칸 실패: %s" % e)
+
     for frame in frames:
         if stop["v"]:
             break
+        if labeler is not None and time.time() - lab_at[0] >= args.labels_every:
+            lab_at[0] = time.time()
+            try:
+                labeler.step()
+            except Exception as e:  # noqa: BLE001 — 이름 표시는 지도를 막지 않는다
+                log("탐지 이름 실패: %s" % e)
+            if zones_cfg and getattr(labeler, "last", None):     # 첫 step 전(last None)은 건너뛴다
+                try:
+                    from ds_resources.twin import zones as zn
+                    pub.send(zn.check(zones_cfg, labeler.last))
+                except Exception as e:  # noqa: BLE001
+                    log("구역 경보 실패: %s" % e)
+        step_side()
         t0 = time.time()
         if fuser is None and fusion != "none":
             if frame.get("depth_m") is None:                # 깊이 없는 provider — 예전 방식
@@ -270,6 +430,9 @@ def run(args, log=print):
                 time.sleep(max(0.0, gap - (time.time() - t0)))
             continue
         parts = prov.points(frame)
+        rebuilt = False
+        if win:
+            recent.append((frame["ts_ms"], parts))
         if T_map_rig is None:
             pending.append((frame["ts_ms"], parts))
             if len(pending) >= args.floor_frames:
@@ -278,8 +441,20 @@ def run(args, log=print):
                 for ts, ps in pending:
                     integrate(ps, ts)
                 pending = []
+        elif win and since_build + 1 >= win:
+            # 창: 최근 win 장으로 지도를 새로 짓는다 — 깊이 모델의 장마다 다른 깊이가 오래 쌓이지 않게
+            tmap.clear()
+            for ts, ps in recent:
+                integrate(ps, ts)
+            for ex in extras:
+                ex.reintegrate(tmap)
+            since_build = 0
+            rebuilt = True
+            refresh_keyframes(frame)
+            step_extras()
         else:
             integrate(parts, frame["ts_ms"])
+            since_build += 1
             refresh_keyframes(frame)
             step_extras()
         n_frames += 1
@@ -287,7 +462,10 @@ def run(args, log=print):
         proc_ms.append(dt)
         growth.append([n_frames, tmap.count()])
         now = time.time()
-        if T_map_rig is not None and now - last_pub >= args.publish_every:
+        if rebuilt:                                         # 새로 지었다 — 받는 쪽도 snapshot 에서 새로 시작한다
+            publish("snapshot")
+            last_snap = last_pub = now
+        elif T_map_rig is not None and now - last_pub >= args.publish_every:
             publish("snapshot" if now - last_snap >= args.snapshot_every else "delta")
             if now - last_snap >= args.snapshot_every:
                 last_snap = now
@@ -339,6 +517,27 @@ def run(args, log=print):
     return tmap, summary
 
 
+DEFAULT_ZONES = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                             "config", "twin_zones.json")
+
+
+def load_zones(path, log=print):
+    """--zones 파일(없으면 config/twin_zones.json 이 있을 때만) → 구역 목록. 없거나 틀리면 [] (경고만)"""
+    if not path:
+        if not os.path.exists(DEFAULT_ZONES):
+            return []
+        path = DEFAULT_ZONES
+    try:
+        from ds_resources.twin import zones as zn
+        got = zn.load(path)
+    except Exception as e:  # noqa: BLE001
+        log("구역 파일을 읽지 못함 (%s): %s" % (path, e))
+        return []
+    if got:
+        log("구역 경보: %s (%s)" % (", ".join(z["name"] for z in got), path))
+    return got
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="python -m ds_resources.twin", description="디지털 트윈 지도 (고정 카메라 1개)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -350,6 +549,23 @@ def build_parser():
     r.add_argument("--source", help="live: URL 또는 소스 이름 / replay: 지도에 적을 소스 이름")
     r.add_argument("--source-name", help="지도에 적을 소스 이름 (기본: provider 의 default_source)")
     r.add_argument("--redis", default=os.environ.get("REDIS_URL"), help="redis://… (없으면 내지 않는다)")
+    r.add_argument("--labels", action="store_true",
+                   help="켠 탐지 기능의 결과(vision_stream:<소스>:*)를 지도에 이름으로 올린다 (지도 · 정합 · 위치 특정의 카메라 모두)")
+    r.add_argument("--labels-every", type=float, default=1.0, help="--labels: 몇 초마다")
+    r.add_argument("--frames", nargs="*", metavar="이름=주소",
+                   help="소스마다 최신 JPEG 주소 (3D 창이 시야 안에 영상을 띄운다), 예) cam360=http://127.0.0.1:10001/frame")
+    r.add_argument("--hud-every", type=float, default=1.0, help="상태판(소스 fps · 지연 · GPU) 간격(초, 0 = 끔)")
+    r.add_argument("--coverage-every", type=float, default=10.0,
+                   help="바닥 칸별 보인 횟수(어림) 간격(초, 0 = 끔, --labels 필요)")
+    r.add_argument("--zones", help="구역 경보 파일 (기본: config/twin_zones.json 이 있으면 그것)")
+    r.add_argument("--wifi", nargs="*", metavar="이름[=주소]",
+                   help="Wi-Fi 신호(RSSI)를 읽을 기기 — 이름이면 config/hosts.json 주소. 연결 정보 · 신호 · 추정 위치를 지도에")
+    r.add_argument("--wifi-every", type=float, default=5.0, help="--wifi: 몇 초마다 읽나")
+    r.add_argument("--wifi-aps", help="AP 위치 파일 (기본 config/twin_wifi.json — 있으면 신호로 위치 추정)")
+    r.add_argument("--wifi-show-ssid", action="store_true", help="SSID · BSSID 를 가리지 않는다 (기본은 가림)")
+    r.add_argument("--viewer-args", default="", help="3D 창에 더 넘길 인자 한 줄, 예) \"--video --layout\"")
+    r.add_argument("--keep-stream", action="store_true",
+                   help="구역 스트림에 남은 이전 지도를 지우지 않는다 (기본: 새 지도를 시작할 때 비운다)")
     r.add_argument("--zone", default="zoneA")
     r.add_argument("--map-id")
     r.add_argument("--fps", type=float, default=5.0, help="replay 속도 · live 당김 속도 (0 = 최대)")
@@ -370,6 +586,9 @@ def build_parser():
     r.add_argument("--grazing-deg", type=float, default=84.0,
                    help="융합: 시선과 이 각보다 벌어진 면의 화소를 버린다 (0 = 끔)")
     r.add_argument("--min-hits", type=int, default=2, help="--fusion none: 몇 장에서 보여야 지도에 올리나 (잡음 거르기)")
+    r.add_argument("--window", type=int, default=-1,
+                   help="--fusion none: 최근 이 장 수로만 지도를 다시 짓는다 (깊이 모델 provider 는 장마다 깊이가 달라 "
+                        "오래 쌓으면 벽이 여러 겹으로 번진다). -1 = 실시간 5 · 녹화본 전부, 0 = 전부 쌓기")
     r.add_argument("--max-range", type=float, default=None,
                    help="카메라에서 이 거리(m) 넘는 점은 버린다 (realsense_depth 는 provider 가 기본 4 m 로 자른다)")
     r.add_argument("--floor-frames", type=int, default=5, help="바닥 정합에 쓸 처음 장 수")
@@ -395,13 +614,33 @@ def spawn_viewer(args, log=print):
     cmd = [py, "-m", "ds_resources.twin.viewer", "--stream", stream_key(args.zone)]
     if args.redis:
         cmd += ["--redis", args.redis]
+    extra = getattr(args, "viewer_args", "") or ""
+    if extra.strip():
+        import shlex
+        cmd += shlex.split(extra)
     log("3D 창: %s" % " ".join(cmd))
     return subprocess.Popen(cmd, cwd=root)
+
+
+def clear_stream(args, log=print):
+    """새 지도를 시작하기 전에 구역 스트림을 비운다 — 남아 있으면 3D 창이 이전 실행의 지도(다른 카메라)를 먼저 그린다"""
+    if not args.redis or getattr(args, "keep_stream", False):
+        return False
+    try:
+        import redis
+        n = redis.Redis.from_url(args.redis, socket_timeout=3).delete(stream_key(args.zone))
+    except Exception as e:  # noqa: BLE001 — Redis 가 없으면 지도만 만든다
+        log("구역 스트림을 비우지 못함 (%s)" % e)
+        return False
+    if n:
+        log("이전 지도 지움: %s" % stream_key(args.zone))
+    return bool(n)
 
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
     if args.cmd == "run":
+        clear_stream(args)                                  # 3D 창보다 먼저 — 창이 옛 스냅숏을 집지 않게
         viewer = spawn_viewer(args) if args.viewer == "rerun" else None
         try:
             run(args)

@@ -316,7 +316,7 @@ in the launcher's model slots. Results go to the Redis stream
 
 | Feature | What it does | Device stage | Server stage |
 |---------|--------------|--------------|--------------|
-| Object detection (`object_detect`) | Finds common objects fast | YOLO26n NCNN (320 input) pre-filter | Confirms with YOLOE, RF-DETR and others |
+| Object detection (`object_detect`, hidden from the launcher list: it overlaps with open-vocabulary detection on the same YOLOE) | Finds common objects fast | YOLO26n NCNN (320 input) pre-filter | Confirms with YOLOE, RF-DETR and others |
 | Open-vocabulary detection (`zeroshot_detect`) | Finds untrained objects by name (text) | YOLOE-26n with a fixed vocabulary (CPU) | YOLOE text prompts |
 | Target detection (`targeted_detect`) | Finds only the chosen targets, decides from cues whether each is the target, and measures distance | (optional) first candidates | Detector, wider candidates, cue models |
 | River debris detection (`river_detect`) | Finds hazardous objects floating in water without training | (optional) | Two-armed detection + cue verdict + distance |
@@ -595,6 +595,20 @@ matching the EP's camera images to the map (ALIKED, LightGlue). Right: the door 
 direction predicted from the estimated pose (green line). The direction matches; the position is uncertain along the view.*
 
 <a href="docs/assets/readme-twin-robot.jpg"><img src="docs/assets/readme-twin-robot.jpg" width="98%"></a>
+
+*Experiment: several cameras on one map. RealSense is placed on the 360 camera map (5 frames) automatically by
+feature matching (LightGlue), and the results of the detection features turned on for both cameras are shown as
+names on the map (orange: 360 camera, blue: RealSense). The center of each detection box becomes a ray from that
+camera's map pose and is placed at the detection distance, or at the first map point the ray hits.*
+
+<a href="docs/assets/readme-twin-360-realsense.jpg"><img src="docs/assets/readme-twin-360-realsense.jpg" width="49%"></a>
+<a href="docs/assets/readme-twin-robots-labels.jpg"><img src="docs/assets/readme-twin-robots-labels.jpg" width="49%"></a>
+
+*Top view around the 360 camera (blue: points added by RealSense; left: per-frame depth, right: temporally fused
+depth). The right image above locates stored frames of a robot camera on the same map (PnP held to the
+camera height above the floor) and adds its detection names (purple: RoboMaster EP).*
+
+<a href="docs/assets/readme-twin-realsense-top.jpg"><img src="docs/assets/readme-twin-realsense-top.jpg" width="98%"></a>
 
 #### Path suggestion
 

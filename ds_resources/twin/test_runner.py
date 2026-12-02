@@ -116,3 +116,46 @@ def test_fused_run_publishes_snapshots(tmp_path):
         assert sum(len(x) for _, x, _, _ in decode_blocks(datas[-1])) == tmap.count()
     finally:
         r.delete(runner.stream_key(zone), runner.telemetry_key(zone, "realsense"))
+
+
+def test_new_map_clears_the_zone_stream(monkeypatch):
+    """새 지도를 시작하면 구역 스트림을 비운다(3D 창이 이전 지도를 먼저 그리지 않게). --keep-stream 이면 두고"""
+    import types
+    from ds_resources.twin import runner as R
+    gone = []
+
+    class FakeRedis:
+        @classmethod
+        def from_url(cls, url, **kw):
+            return cls()
+
+        def delete(self, key):
+            gone.append(key)
+            return 1
+    monkeypatch.setitem(__import__("sys").modules, "redis", types.SimpleNamespace(Redis=FakeRedis))
+    a = types.SimpleNamespace(redis="redis://x/15", zone="twin", keep_stream=False)
+    assert R.clear_stream(a, log=lambda *_: None) and gone == [R.stream_key("twin")]
+    assert R.clear_stream(types.SimpleNamespace(redis="redis://x/15", zone="twin", keep_stream=True)) is False
+    assert R.clear_stream(types.SimpleNamespace(redis=None, zone="twin", keep_stream=False)) is False
+
+
+def test_window_rebuilds_from_recent_frames_only(tmp_path):
+    """--window N (--fusion none): 최근 N 장으로 지도를 새로 지어 장마다 다른 깊이가 오래 쌓이지 않는다"""
+    synth.write_recording(tmp_path / "rec", n=12, noise_m=0.03)
+    _t_all, s_all = runner.run(args_for(tmp_path / "rec", tmp_path / "a", "--voxel", "0.02", "--fusion", "none",
+                                        "--min-hits", "1"), log=lambda *_: None)
+    _t_win, s_win = runner.run(args_for(tmp_path / "rec", tmp_path / "b", "--voxel", "0.02", "--fusion", "none",
+                                        "--min-hits", "1", "--window", "3"), log=lambda *_: None)
+    assert s_all["frames"] == s_win["frames"] == 12
+    assert 0 < s_win["voxels"] < s_all["voxels"]
+
+
+def test_lowest_band_floor_ignores_a_big_desk():
+    """수평 카메라(360): 바로 아래 큰 책상(0.9 m 아래)이 바닥(1.8 m 아래)보다 점이 많아도 바닥을 고른다"""
+    rng = np.random.default_rng(0)
+    desk = np.c_[rng.uniform(-1, 1, 30000), np.full(30000, 0.9), rng.uniform(-1, 1, 30000)]
+    floor = np.c_[rng.uniform(-5, 5, 12000), np.full(12000, 1.8), rng.uniform(-5, 5, 12000)]
+    walls = np.c_[np.full(8000, 4.0), rng.uniform(-1, 1.8, 8000), rng.uniform(-4, 4, 8000)]
+    pts = np.vstack([desk, floor, walls]) + rng.normal(0, 0.01, (50000, 3))
+    _T, _n, d, _r = runner.fit_floor([pts], (0.0, -1.0, 0.0), 4.0, max_tilt_deg=15, lowest_band=True)
+    assert abs(d - 1.8) < 0.05

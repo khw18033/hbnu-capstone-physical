@@ -1,0 +1,237 @@
+"""3D 창 영상 기능 — rerun 없이 가짜 rr 로 경로 · 정리 · 표 · 늦은 그리기 · 영상 받기를 본다"""
+import io
+import types
+
+import numpy as np
+
+from ds_resources.twin import viewer as V
+
+
+class RR:
+    """가짜 rr — 만든 것은 (이름, args, kwargs), log 는 (경로, 그것) 으로 남긴다"""
+    ViewCoordinates = type("VC", (), {"RDF": "RDF"})
+    MediaType = type("MT", (), {"MARKDOWN": "md"})
+
+    def __init__(self):
+        self.logged = []
+        self.times = []
+
+    def __getattr__(self, k):
+        return lambda *a, **kw: (k, a, kw)
+
+    def log(self, path, x):
+        self.logged.append((path, x))
+
+    def set_time(self, name, **kw):
+        self.times.append((name, kw))
+
+    def paths(self, kind=None):
+        return [p for p, x in self.logged if kind is None or x[0] == kind]
+
+
+def test_labels_merge_cap_and_conf():
+    labels = [{"source": "a", "name": "person", "conf": 0.5, "xyz": [0, 0, 0]},
+              {"source": "a", "name": "person", "conf": 0.9, "xyz": [0.3, 0, 0]},   # 0.5 m 안 — 높은 것만
+              {"source": "a", "name": "person", "conf": 0.6, "xyz": [2, 0, 0]},     # 멀다 — 따로
+              {"source": "a", "name": "chair", "conf": 0.7, "xyz": [0.1, 0, 0]},    # 다른 이름 — 따로
+              {"source": "a", "name": "cup", "conf": 0.1, "xyz": [5, 0, 0]},        # 낮은 신뢰도 — 숨김
+              {"source": "b", "name": "door", "xyz": [1, 1, 0]}]                    # conf 없음 — 둔다
+    out = V.clean_labels(labels)
+    a = out["a"]
+    assert [x["name"] for x in a] == ["person", "chair", "person"]
+    assert a[0]["conf"] == 0.9 and a[2]["xyz"] == [2, 0, 0]
+    assert len(out["b"]) == 1
+    many = [{"source": "a", "name": "n%d" % i, "conf": i / 100, "xyz": [i, 0, 0]} for i in range(30, 60)]
+    assert len(V.clean_labels(many)["a"]) == V.LABEL_MAX
+    assert len(V.clean_labels(many, max_per_source=3)["a"]) == 3
+    rr = RR()
+    colors = {}
+    V._log_labels(rr, {"labels": labels}, colors)
+    paths = [p for p, x in rr.logged if p.startswith("map/labels/") and x[0] == "Points3D"]
+    assert paths == ["map/labels/chair/a", "map/labels/door/b", "map/labels/person/a"]   # 클래스별 → 소스별
+    pts = [x for p, x in rr.logged if p == "map/labels/person/a"][0]
+    assert len(pts[1][0]) == 2 and pts[2]["colors"][0] == colors["label:a"]
+
+
+def test_tracks_drawn_per_source_and_id():
+    rr = RR()
+    msg = {"labels": [], "tracks": [
+        {"source": "rs", "track_id": 7, "name": "person", "xyz": [1, 2, 0], "trail": [[0, 0, 0], [1, 2, 0]]},
+        {"source": "cam360", "track_id": 3, "name": "dog", "xyz": [3, 3, 0], "trail": []}]}
+    colors = {}
+    V._log_labels(rr, msg, colors)
+    assert ("map/tracks", "Clear") in [(p, x[0]) for p, x in rr.logged]
+    trail = [x for p, x in rr.logged if p == "map/tracks/rs/7/trail"][0]
+    assert trail[0] == "LineStrips3D" and abs(trail[1][0][0][0][2] - V.TRACK_LIFT_M) < 1e-9
+    pt = [x for p, x in rr.logged if p == "map/tracks/rs/7"][0]
+    assert pt[0] == "Points3D" and pt[2]["labels"] == ["person #7"] and pt[2]["colors"] == [colors["label:rs"]]
+    assert "map/tracks/cam360/3" in rr.paths() and "map/tracks/cam360/3/trail" not in rr.paths()
+
+
+def test_hud_text_and_scalars():
+    msg = {"kind": "hud", "ts_ms": 1000, "sources": {"rs": {"fps": 14.96, "lag_ms": 120.4},
+                                                     "cam360": {"fps": None, "lag_ms": None}},
+           "gpu_mb": 3100, "gpu_total_mb": 8192, "voxels": 12345, "frames": 77,
+           "extras": {"pi11": {"method": "pnp", "placed": True}}, "localize": {"robot1": {"tries": 5, "ok": 3}}}
+    text = V.hud_text(msg)
+    assert "| rs | 15.0 | 120 |" in text and "| cam360 | - | - |" in text
+    assert "3100 / 8192 MB" in text and "12345" in text and "77" in text
+    assert "pi11(pnp) 놓임" in text and "robot1 3/5" in text
+    rr = RR()
+    V._log_hud(rr, msg)
+    assert rr.paths("TextDocument") == ["hud"]
+    assert set(rr.paths("Scalars")) == {"hud/rs/fps", "hud/rs/lag_ms", "hud/gpu_mb"}
+
+
+def test_dispatch_to_drawer_modules(monkeypatch):
+    calls = []
+    cov = types.SimpleNamespace(log=lambda rr, msg: calls.append(("cov", msg["kind"])))
+    zon = types.SimpleNamespace(log=lambda rr, msg, t: calls.append(("zones", t)))
+    mods = {V.DRAWERS["coverage"]: cov, V.DRAWERS["zones"]: zon}
+
+    def fake_import(name):
+        if name in mods:
+            return mods[name]
+        raise ImportError(name)
+    monkeypatch.setattr(V.importlib, "import_module", fake_import)
+    monkeypatch.setattr(V, "_drawer_cache", {})
+    assert V._dispatch(RR(), {"kind": "coverage"})
+    assert V._dispatch(RR(), {"kind": "zones"}, 12.5)
+    assert calls == [("cov", "coverage"), ("zones", 12.5)]
+    assert not V._dispatch(RR(), {"kind": "delta"})
+    monkeypatch.setattr(V, "_drawer_cache", {})
+    del mods[V.DRAWERS["zones"]]
+    assert not V._dispatch(RR(), {"kind": "zones"})                 # 모듈 없음 — 조용히 건너뜀
+    assert {"tracks", "coverage", "zones"} <= set(V.OVERLAYS)
+
+
+def test_frame_fetcher_logs_encoded_images(monkeypatch):
+    fetched = []
+
+    def opener(url, timeout=None):
+        fetched.append((url, timeout))
+        if "bad" in url:
+            raise OSError("down")
+        return io.BytesIO(b"\xff\xd8jpeg")
+    monkeypatch.setattr(V.urllib.request, "urlopen", opener)
+    rr = RR()
+    ff = V.FrameFetcher(rr, every=1.0)
+    K = [[320, 0, 320], [0, 320, 240], [0, 0, 1]]
+    ff.update([{"source": "rs", "kind": "pinhole", "K": K, "frame_url": "http://x:10005/frame"},
+               {"source": "cam360", "kind": "pano", "K": None, "frame_url": "http://x:10001/frame"},
+               {"source": "bad", "kind": "pinhole", "K": K, "frame_url": "http://bad/frame"},
+               {"source": "nourl", "kind": "pinhole", "K": K}])
+    assert ff.poll(now=100.0) == 2
+    imgs = {p: x for p, x in rr.logged if x[0] == "EncodedImage"}
+    assert set(imgs) == {"video/rs", "video/cam360"}   # 지도 위에는 영상 없이 시야만
+    assert imgs["video/rs"][2] == {"contents": b"\xff\xd8jpeg", "media_type": "image/jpeg"}
+    assert all(t == 2.0 for _u, t in fetched) and ff.seen == {"rs", "cam360"}
+    n = len(fetched)
+    assert ff.poll(now=100.5) == 0 and len(fetched) == n            # 1 초에 한 번만
+    assert ff.poll(now=101.1) == 2
+
+
+def test_views_keep_image_children_between_messages():
+    rr = RR()
+    shown = set()
+    v = {"source": "rs", "kind": "pinhole", "T": np.eye(4).tolist(), "K": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+         "width": 2, "height": 2}
+    V._log_views(rr, [v], {}, shown)
+    assert ("map/views", "Clear") not in [(p, x[0]) for p, x in rr.logged]
+    rr.logged.clear()
+    V._log_views(rr, [], {}, shown)
+    assert rr.logged == [("map/views/rs", ("Clear", (), {"recursive": True}))] and not shown
+
+
+def test_blueprint_video_layout_and_hide():
+    rrb = RR()
+    bp = V.build_blueprint(rrb)                    # 늘 보낸다 — 3D 칸에는 map/** 만 (video/<src> 2D 영상은 넣지 않는다)
+    assert bp[1][0][2]["contents"] == ["map/**"] and bp[2]["collapse_panels"] is False
+    bp = V.build_blueprint(rrb, hide=["grid"], video=True, spin=0.3)
+    assert bp[0] == "Blueprint" and bp[2]["collapse_panels"] is True
+    view = bp[1][0]
+    assert view[0] == "Spatial3DView"
+    assert set(view[2]["overrides"]) == {"map/grid"}      # 소스 위치(카메라 축)는 영상 모드에서도 보인다
+    assert view[2]["eye_controls"][2]["spin_speed"] == 0.3
+    bp = V.build_blueprint(rrb, layout=True, sources={"rs", "cam360"})
+    assert bp[2]["collapse_panels"] is False
+    h = bp[1][0]
+    assert h[0] == "Horizontal" and h[2]["column_shares"] == [7, 3]
+    side = h[1][1]
+    origins = [x[2]["origin"] for x in side[1]]
+    assert origins == ["video/cam360", "video/rs", "hud", "hud", "scene"]
+    assert [x[0] for x in side[1]][-3:] == ["TimeSeriesView", "TextDocumentView", "TextDocumentView"]
+
+
+def test_reset_clears_only_cloud_and_defaults_keep_positions():
+    """새 지도는 지도 점만 지운다 — 시야 · 로봇 · 사각지대가 지도를 새로 지을 때마다 사라지지 않게"""
+    import inspect
+    src = inspect.getsource(V._log_blocks)
+    assert 'rr.Clear(recursive=True)' in src and '"map/cloud"' in src and 'rr.log("map", rr.Clear' not in src
+    assert "robots" not in V.REVEAL_ORDER and "coverage" not in V.REVEAL_ORDER
+    assert "cameras" not in V.VIDEO_HIDE
+
+
+def test_views_clear_only_when_kind_changes():
+    rr = RR()
+    shown = set()
+    V._VIEW_KIND.clear()
+    v = {"source": "rs", "T": __import__("numpy").eye(4).tolist(), "K": [[500, 0, 320], [0, 500, 240], [0, 0, 1]],
+         "width": 640, "height": 480}
+    V._log_views(rr, [v], {}, shown)
+    V._log_views(rr, [v], {}, shown)
+    assert not [x for x in rr.logged if x[0] == "map/views/rs" and x[1][0] == "Clear"]
+    V._log_views(rr, [dict(v, kind="pano", K=None)], {}, shown)
+    assert [x for x in rr.logged if x[0] == "map/views/rs" and x[1][0] == "Clear"]
+
+
+def test_blueprint_video_side_without_layout():
+    rrb = RR()
+    bp = V.build_blueprint(rrb, sources={"rs", "cam360"})
+    h = bp[1][0]
+    assert h[0] == "Horizontal" and h[1][0][0] == "Spatial3DView" and h[2]["column_shares"] == [7, 3]
+    side = h[1][1]
+    assert side[0] == "Vertical" and side[2]["name"] == "카메라 화면"
+    assert [x[2]["origin"] for x in side[1]] == ["video/cam360", "video/rs"]
+
+
+def test_class_key_and_default_hide():
+    assert V.class_key("office chair") == "office_chair" and V.class_key("a/b") == "a_b" and V.class_key("") == "object"
+    assert "views" in V.DEFAULT_HIDE and V.OVERLAY_ALIAS["robots"] == "position"
+
+
+
+def test_wslg_forces_x11_for_cursor(monkeypatch):
+    monkeypatch.setattr(V, "_has_xkb_x11", lambda: True)
+    env = {"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0", "WSL_DISTRO_NAME": "Ubuntu"}
+    assert V._wslg_x11(env) is True and "WAYLAND_DISPLAY" not in env
+    env = {"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0", "WSL_DISTRO_NAME": "Ubuntu", "DS_TWIN_WAYLAND": "1"}
+    assert V._wslg_x11(env) is False and env["WAYLAND_DISPLAY"] == "wayland-0"
+    assert V._wslg_x11({"WAYLAND_DISPLAY": "wayland-0", "WSL_DISTRO_NAME": "Ubuntu"}) is False   # X 가 없으면 그대로
+
+
+def test_wslg_keeps_wayland_without_xkb_x11(monkeypatch):
+    monkeypatch.setattr(V, "_has_xkb_x11", lambda: False)
+    env = {"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0", "WSL_DISTRO_NAME": "Ubuntu"}
+    assert V._wslg_x11(env) is False and env["WAYLAND_DISPLAY"] == "wayland-0"
+
+
+def test_find_start_pages_backwards():
+    import json as _j
+
+    class R:
+        def __init__(self):
+            self.items = [("%d-0" % i, {b"data": _j.dumps({"kind": "snapshot" if i == 3 else "delta"}).encode()})
+                          for i in range(1, 21)]
+            self.calls = []
+
+        def xrevrange(self, stream, max="+", count=None):
+            self.calls.append((max, count))
+            xs = list(reversed(self.items))
+            if max != "+":
+                lim = int(max.strip("(").split("-")[0])
+                xs = [x for x in xs if int(x[0].split("-")[0]) < lim]
+            return xs[:count]
+    r = R()
+    assert V.find_start(r, "s", page=5) == "3-0"
+    assert all(c == 5 for _m, c in r.calls) and len(r.calls) == 4

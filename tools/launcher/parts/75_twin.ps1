@@ -7,7 +7,12 @@
 #                 (특징점 매칭으로 자세를 찾고, 안 되면 config/twin_poses.json 으로 준다 — ds_resources/twin/multi.py)
 #   나머지 소스   같은 줄에 고른 그 밖의 소스 전부(로봇 · 드론 · 다른 카메라) — 지도 위에 위치 · 지나온 길을 표시(실험)
 #                 데이터 서버의 /frame 에서 최근 장을 받는다. 카메라 모델은 config/robots*.json 의 camera 칸(어안 포함)
+# --labels: 같이 켠 탐지 기능(물체 · 처음 보는 물체 · 지정 물체 …)의 결과를 지도 위 이름으로 (ds_resources/twin/labels.py)
 # 특징점 매칭은 .venvs/match 가 있으면 그 파이썬으로 돈다. 창은 러너가 띄운다(--viewer rerun).
+# --frames: 고른 소스마다 데이터 서버의 /frame 주소 — 3D 창이 시야 사각뿔 안에 영상을 띄운다.
+# 영상 관제 배치: 환경변수 DS_TWIN_VIDEO=1 또는 launcher.local.json 의 "twinVideo": true 면
+#   3D 창에 --video --layout --top --reveal 10 --label-max 6 --label-min-conf 0.4 을 넘긴다 (2D 영상 칸 + 상태판 배치). 꺼져 있으면 예전 창 그대로.
+# 상태판(hud) · 바닥 칸(coverage)은 러너 기본값으로 켜지고, 구역 경보는 config/twin_zones.json 이 있으면 켜진다.
 # 끄기는 본문의 Stop-Windows (ds_twin 이름표)가 한다.
 #
 # 본문이 부르는 자리
@@ -27,14 +32,28 @@ function Hook-TwinStart($cfg) {
     if ($fixed.Count -eq 0) { Set-Status (L "twin_fixed"); return }
     $ts = Get-Date -Format "yyyyMMdd_HHmmss"
     $main = $fixed[0]
-    $a = "-m ds_resources.twin run --provider {0} --live --source {1} --source-name {2} --zone twin --viewer rerun --redis redis://127.0.0.1:6380/0 --out stream_data/twin/{3}" -f $TwinFixed[$main], (Twin-Src $main), $main, $ts
+    $a = "-m ds_resources.twin run --provider {0} --live --source {1} --source-name {2} --zone twin --viewer rerun --redis redis://127.0.0.1:6380/0 --out stream_data/twin/{3} --labels" -f $TwinFixed[$main], (Twin-Src $main), $main, $ts
     $also = @($fixed | Select-Object -Skip 1 | ForEach-Object { "{0}={1}" -f $TwinFixed[$_], (Twin-Src $_) })
     if ($also.Count) { $a += " --also " + ($also -join " ") }
     $pairs = @($others | Where-Object { $NavPorts.ContainsKey($_) } | ForEach-Object { "{0}=http://127.0.0.1:{1}/frame" -f $_, $NavPorts[$_] })
     if ($pairs.Count) { $a += " --localize " + ($pairs -join " ") }
+    $frames = @($srcs | Where-Object { $NavPorts.ContainsKey($_) } | ForEach-Object { "{0}=http://127.0.0.1:{1}/frame" -f $_, $NavPorts[$_] })
+    if ($frames.Count) { $a += " --frames " + ($frames -join " ") }
+    if (Twin-Video) {
+        # 3D 창 인자: 환경변수 DS_TWIN_VIEWER_ARGS > launcher.local.json 의 twinViewerArgs > 기본(영상 모드 · 관제 배치 · 위에서 본 지도 · 차례로 켜기)
+        $va = Pick-Setting "DS_TWIN_VIEWER_ARGS" "twinViewerArgs" { "--video --layout --top --reveal 10 --label-max 6 --label-min-conf 0.4" }
+        $a += " --viewer-args='" + ([string]$va -replace "'", "") + "'"
+    }      # bash -c "…" 안이라 작은따옴표
+    # Wi-Fi 신호(RSSI): 고른 소스 기기마다 연결 정보와 신호를 지도에 (주소가 config/hosts.json 에 있는 기기만, SSH 키로 읽기만)
+    $a += " --wifi " + ($srcs -join " ")
     $py = $PyWsl
     if (($also.Count -or $pairs.Count) -and (Test-Path (Nav-Win "/.venvs/match/bin/python"))) { $py = "./.venvs/match/bin/python" }
     Start-WslWindow "ds_twin" ((L "twin_win") -f ($fixed -join ", ")) ("$py $a")
+}
+function Twin-Video {
+    # 환경변수 DS_TWIN_VIDEO > launcher.local.json 의 twinVideo (본문 Pick-Setting 과 같은 차례). 기본 끔
+    $v = Pick-Setting "DS_TWIN_VIDEO" "twinVideo" { "" }
+    return ([string]$v -match '^(1|true|yes|on)$')
 }
 function Twin-Src($f) {
     # 360 은 데이터 서버의 MJPEG, RealSense 는 소스 이름(config/hosts.json 주소 + 8092 깊이 송출)

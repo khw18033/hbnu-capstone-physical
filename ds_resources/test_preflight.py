@@ -77,8 +77,8 @@ def test_only_functions_that_really_run_are_runnable():
     런처 밖(launcher: false) 기능은 빠진다"""
     mach = dict(pf.machine(probe_gpus=lambda: []), gpu="x", kubectl=True)
     by = {r["key"]: r for r in pf.features(mach, _funcs())[0]}
-    for k in ("object_track", "reid", "multi_cam_track", "vlm", "digital_twin", "nav_suggest", "object_detect"):
+    for k in ("object_track", "reid", "multi_cam_track", "vlm", "digital_twin", "nav_suggest", "zeroshot_detect"):
         assert by[k]["runnable"] is True, k
-    for k in ("single_cam_track", "nav_drive", "slam", "anomaly_detect", "model_train", "model_update",
+    for k in ("single_cam_track", "nav_drive", "slam", "anomaly_detect", "model_train", "model_update", "object_detect",
               "motor_control", "multi_robot_assign"):
         assert by[k]["runnable"] is False, k
