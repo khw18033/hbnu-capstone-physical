@@ -251,8 +251,37 @@ def run(args, log=print):
             loc.start()
             log("로봇 위치 특정 시작 (실험): %s · 지도 키프레임 %d" % (", ".join(loc.robots), n))
 
+    robot_pts = None
+    if loc is not None and getattr(args, "robot_points", True):
+        from ds_resources.twin import robot_points as rp
+
+        def _depth_fn():
+            fn = getattr(prov, "_fn", None)            # 360 지도와 같은 깊이 모델 (이미 올라 있다)
+            if fn is None and not hasattr(_depth_fn, "loaded"):
+                try:
+                    from ds_resources.twin.providers.mono360_depth import load_depth_fn
+                    _depth_fn.loaded = load_depth_fn({})[0]
+                except Exception as e:  # noqa: BLE001
+                    _depth_fn.loaded = None
+                    log("로봇 점: 깊이 모델을 못 올림 (%s) — 로봇 영상은 위치에만 쓴다" % e)
+            return fn if fn is not None else getattr(_depth_fn, "loaded", None)
+        robot_pts = rp.RobotPoints(_depth_fn, log=log)
+
+    def step_robot_points():
+        if robot_pts is None or loc is None or T_map_rig is None:
+            return
+        try:
+            n = robot_pts.step(loc.captures, tmap)
+            if n:
+                log("로봇 점: %s" % ", ".join("%s +%d장(거름 %d, 지도와 %.1f cm)" % (k, v["added"], v["rejected"],
+                                                                              v.get("median_cm") or 0)
+                                               for k, v in robot_pts.stats.items()))
+        except Exception as e:  # noqa: BLE001 — 로봇 점 문제로 지도가 멈추지 않게
+            log("로봇 점 실패: %s" % e)
+
     def step_extras():
-        """둘째 이후 고정 카메라 — 자세를 찾거나 점을 더한다 (가끔)"""
+        """둘째 이후 고정 카메라 — 자세를 찾거나 점을 더한다 (가끔). 로봇 영상으로 만든 점도 여기서"""
+        step_robot_points()
         if not extras or T_map_rig is None or loc is None or time.time() - extra_at[0] < getattr(args, "also_every", 3.0):
             return
         extra_at[0] = time.time()
@@ -278,6 +307,8 @@ def run(args, log=print):
         growth.append([n_frames, tmap.count()])
         for ex in extras:
             ex.reintegrate(tmap)                       # 지도를 새로 지었으니 다른 고정 카메라의 점도 다시
+        if robot_pts is not None:
+            robot_pts.reintegrate(tmap)                # 로봇 영상으로 만든 점도 다시
         publish("snapshot")
         refresh_keyframes(fused_frame)
         step_extras()
@@ -584,6 +615,8 @@ def build_parser():
                    help="같은 지도에 더할 고정 카메라, 예) realsense_depth=realsense mono360_depth=http://127.0.0.1:10001/stream")
     r.add_argument("--also-every", type=float, default=3.0, help="더한 고정 카메라를 처리하는 간격(초)")
     r.add_argument("--localize-every", type=float, default=1.0, help="로봇 위치 특정 간격(초)")
+    r.add_argument("--no-robot-points", dest="robot_points", action="store_false",
+                   help="로봇 영상으로 지도 점을 만들지 않는다 (위치만)")
     r.add_argument("--keyframe-every", type=float, default=30.0, help="위치 특정용 지도 키프레임을 새로 만드는 간격(초)")
     r.add_argument("--fuse-window", type=int, default=48, help="median 융합이 쥐는 장 수 (저수지 표본)")
     r.add_argument("--grazing-deg", type=float, default=84.0,

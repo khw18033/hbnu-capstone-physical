@@ -223,6 +223,9 @@ class RobotLocalizer:
         self.anchor = {}                                   # 이름 → {map (x, y, yaw), odom (x, y, yaw), z, R, t, sign}
         self.last_odom = {}
         self.next_match = {}
+        self.captures = deque(maxlen=8)                    # 잘 맞은 장 (이름, 원근 장, K, T, 시각) — 러너가 지도 점으로 (robot_points)
+        self.last_capture = {}
+        self.capture_every_s = 5.0
         self.lock = threading.Lock()
         # 특징점 모델(GPU)은 한 번에 한 스레드만 — 로봇 위치 스레드와 지도 키프레임(본 스레드)이 같은 모델을 동시에 돌리다
         # CUDA error: unknown error 로 러너가 통째로 죽었다 (2026-12-02)
@@ -311,7 +314,7 @@ class RobotLocalizer:
         st["last_why"] = ""
         self.trails[name].append(xyz)
         return {"xyz": xyz, "yaw_deg": round(yaw_of(T), 2), "inliers": res["n_inliers"],
-                "reproj_px": res["reproj_median_px"], "_T": T}
+                "reproj_px": res["reproj_median_px"], "_T": T, "_img": img, "_K": K}
 
     def _set_anchor(self, name, T, odom, now):
         """잘 맞은 자세 T 와 그때 주행 기록으로 기준을 잡는다. 앞 기준이 있으면 주행 기록 손잡이(±1)를 맞춰 본다"""
@@ -375,6 +378,11 @@ class RobotLocalizer:
                 pose = self.locate(name, bgr)
                 if pose:
                     T = pose.pop("_T")
+                    img_c, K_c = pose.pop("_img", None), pose.pop("_K", None)
+                    if img_c is not None and (pose.get("inliers") or 0) >= GOOD_INLIERS and \
+                            now - self.last_capture.get(name, -1e18) >= self.capture_every_s:
+                        self.captures.append((name, img_c, K_c, T, now))   # 지도 점 재료 (본 스레드가 깊이를 돌린다)
+                        self.last_capture[name] = now
                     if odom is not None and (pose.get("inliers") or 0) >= GOOD_INLIERS:
                         self._set_anchor(name, T, odom, now)
                     elif a is not None:

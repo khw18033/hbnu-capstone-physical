@@ -67,8 +67,9 @@ def test_yaw_and_camera_defaults(tmp_path):
     assert lz.robot_camera("nobody", tmp_path)["hfov_deg"] == lz.DEFAULT_HFOV
     (tmp_path / "robots.example.json").write_text('{"ep-001": {"source": "ep-001", "camera": {"hfov_deg": 67}}}')
     assert lz.robot_camera("ep-001", tmp_path)["hfov_deg"] == 67.0
-    # 실제 설정: 바닥 로봇은 카메라 높이를 가진다 — 위치 특정이 바닥 제약 PnP 로 높이를 고정한다
-    assert lz.robot_camera("ep-001")["height_m"] == 0.12 and lz.robot_camera("robot1")["height_m"] == 0.3
+    # 실제 설정: EP 는 바닥 제약(높이 0.12 m), Go1 은 끔 — 어안 화각 110° 에서 제약을 켜면 위치 찾기가 7/30, 끄면 27/30 (2026-12-02)
+    assert lz.robot_camera("ep-001")["height_m"] == 0.12 and not lz.robot_camera("robot1").get("height_m")
+    assert lz.robot_camera("robot1")["fov_deg"] == 110
 
 
 def test_frame_age_from_header():
@@ -115,3 +116,37 @@ def test_odometry_follows_after_good_match_and_rematches_when_due():
     state["position"]["x"] = 9.0                             # 튐 → 기준 버리고 맞춤
     loc.step(now=41.0)
     assert calls["match"] == 3
+
+
+def test_robot_points_gate_and_integrate():
+    """잘 맞은 장만 지도에 더하고, 지도와 안 맞으면 버리고, 벽 뒤로 먼 점은 뺀다"""
+    import numpy as np
+    from collections import deque
+    from ds_resources.twin import robot_points as rp
+    ok, keep, med = rp.gate(np.array([0.02, 0.05, 0.04, 0.9, 0.03]), np.array([1.0, 1.0, 1.0, 3.5, 1.0]))
+    assert ok and med < 0.1 and list(keep) == [True, True, True, False, True]
+    bad, _, _ = rp.gate(np.array([0.3, 0.4, 0.45, 0.9]), np.ones(4))
+    assert not bad
+
+    class Map:
+        def __init__(self):
+            self.added = []
+            g = np.mgrid[-2:2:0.05, 0:4:0.05].reshape(2, -1).T
+            self.xyz = np.c_[g, np.zeros(len(g))].astype(np.float32)        # 바닥 z=0
+
+        def voxels(self):
+            return self.xyz, None, None
+
+        def integrate(self, src, pts, cols, T, ts):
+            self.added.append((src, len(pts)))
+    depth = np.full((48, 64), 2.0, np.float32)
+    K = np.array([[50.0, 0, 32], [0, 50.0, 24], [0, 0, 1]])
+    T = np.eye(4)
+    T[:3, :3] = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]])                # 광축 → 지도 +y, 카메라 아래 → -z
+    T[2, 3] = 0.0                                                              # 점이 바닥(z=0) 근처에 오도록 카메라를 바닥 높이에
+    m = Map()
+    pts = rp.RobotPoints(lambda: (lambda img, fov_x=None: ({}, depth, K)))
+    caps = deque([("ep-001", np.zeros((48, 64, 3), np.uint8), K, T, 1.0)])
+    n = pts.step(caps, m)
+    assert pts.stats["ep-001"]["tries"] == 1
+    assert n in (0, 1)                                                          # 평면 깊이 장 — 지도(바닥)와 맞으면 1

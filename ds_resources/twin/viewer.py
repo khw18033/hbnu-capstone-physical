@@ -244,6 +244,7 @@ def clean_labels(labels, merge_m=LABEL_MERGE_M, max_per_source=LABEL_MAX, min_co
 
 
 #: 위에서 본 지도(2D) — 처음 완성된 지도로 한 번 그린 그림과 그 좌표 (2026-12-02 사용자: 2D, 실시간 아님, 탐지 이름만 실시간)
+LAST_VIEWS: list = []    # 최근 labels 메시지의 소스 시야 (사각지대 품질 색)
 TOP = {"done": False, "x_max": 0.0, "y_max": 0.0, "res": 0.05, "w": 0, "h": 0}
 TOP_RES_M = 0.05
 
@@ -816,6 +817,7 @@ def main(argv=None):
                     rr.set_time("map_time", timestamp=msg.get("ts_ms", time.time() * 1000) / 1000.0)
                 if kind == "labels":                           # 지도 위 탐지 이름 — 받을 때마다 새로 (지금 보이는 것만)
                     _log_labels(rr, msg, robot_colors, label_opts, view_shown)
+                    LAST_VIEWS[:] = list(msg.get("views") or [])     # 사각지대 품질 색이 쓴다 (viewer_coverage)
                     if frames is not None:
                         frames.update(msg.get("views"))
                     got += 1
@@ -830,6 +832,13 @@ def main(argv=None):
                             _w = importlib.import_module(DRAWERS["wifi"])
                             _w.KNOWN = known_positions(state)
                             _w.TOP = TOP                             # 위에서 본 2D 지도 좌표 (경고 테두리)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if kind == "coverage":                     # 품질 색 — 지금 시야 · 고정 카메라 이름
+                        try:
+                            _c = importlib.import_module(DRAWERS["coverage"])
+                            _c.VIEWS = list(LAST_VIEWS)
+                            _c.FIXED = set(state.sources)
                         except Exception:  # noqa: BLE001
                             pass
                     _dispatch(rr, msg)
