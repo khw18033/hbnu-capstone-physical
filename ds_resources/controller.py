@@ -43,6 +43,17 @@ REPO = Path(__file__).resolve().parent.parent
 REGISTRY = REPO / "vision" / "model_registry.yaml"
 INPUT_FRESH_S = 5.0
 INPUT_DOWN_S = 15.0                   # 처리하던 소스 영상이 이만큼 끊기면 입력 끊김(degraded) — 들어오면 바로 다시
+INPUT_DOWN_WEAK_S = 45.0              # Wi-Fi 신호가 약한 소스(ds_link:<소스> weak)는 잠깐 끊김이 잦다 — 이만큼 기다려 다시 배치를 덜 한다
+
+
+def input_down_s(r, src):
+    """그 소스의 입력 끊김 판단 시간 — 신호가 약하면 길게 (자원 지킴이가 쓰는 ds_link, ds_resources/link.py)"""
+    try:
+        from ds_resources import link
+        st = link.read(r, src) if r is not None else None
+    except Exception:  # noqa: BLE001
+        st = None
+    return INPUT_DOWN_WEAK_S if (st and st.get("weak")) else INPUT_DOWN_S
 WAIT_FPS = 10.0                       # 입력 대기 소스의 예산을 미리 잡을 fps (target_fps 가 이긴다)
 WAIT_RES = (1920, 1080)               # 입력 대기 소스의 해상도를 모를 때 (보수적으로 큰 쪽)
 COMBO_STALE_S = 7 * 86400.0
@@ -1187,7 +1198,7 @@ class Controller:
                                                     "waiting": sorted(set(u["devices"]) - up),
                                                     "fps": {s: x.get("fps") for s, x in streams.items()}}))
                 continue
-            down = {s for s in prev_up if age[s] > INPUT_DOWN_S}
+            down = {s for s in prev_up if age[s] > input_down_s(self.r, s)}
             came = up - prev_up
             for s in sorted(came):                       # 로봇이 켜졌다 — 이미 띄운 프로세스가 바로 처리한다
                 events.append(self.emit("running", rid, execution_id=xid, mode="local",

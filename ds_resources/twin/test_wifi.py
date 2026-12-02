@@ -81,5 +81,6 @@ def test_viewer_draws_aps_bars_and_estimate():
                         "est": {"method": "trilateration", "xyz": [2, 1.5, 0.05], "radius_m": 1.0}}]}
     VW.log(RR(), msg)
     paths = {p for p, _ in logged}
-    assert "map/wifi/aps/A" in paths and "map/wifi/devices/ep-001/position" in paths
-    assert "map/wifi/devices/ep-001/bars/2" in paths and "hud/wifi/ep-001/dbm" in paths
+    # Wi-Fi 로 위치(AP · 추정 자리)를 그리지 않는다 — 신호 막대 · 시계열 · 신호 지도만 (2026-12-02)
+    assert "map/wifi/aps/A" not in paths and "map/wifi/devices/ep-001/position" not in paths
+    assert "map/wifi/devices/ep-001/bars/2" in paths and "hud/wifi/ep-001/dbm" in paths and "map/wifi_heat" in paths

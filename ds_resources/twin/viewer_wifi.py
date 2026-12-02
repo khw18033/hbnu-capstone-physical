@@ -55,35 +55,51 @@ def label_of(d):
     return s + (" (%s)" % d["ssid"] if d.get("ssid") else "")
 
 
+#: Wi-Fi 신호 지도 — 위치를 아는 기기(고정 카메라 · 로봇)가 잰 신호를 바닥 칸(HEAT_CELL_M)마다 모은다.
+#: Wi-Fi 로 위치를 구하지는 않는다(오차가 커서 2026-12-02 사용자 결정으로 끔) — 신호 세기만 그 자리에 칠한다
+HEAT_CELL_M = 0.5
+HEAT_KEEP = 30           # 칸마다 최근 표본 수
+HEAT: dict = {}          # (ix, iy) → [dBm …]
+
+
+def heat_add(xy, dbm, cell=HEAT_CELL_M, keep=HEAT_KEEP):
+    k = (int(math.floor(float(xy[0]) / cell)), int(math.floor(float(xy[1]) / cell)))
+    v = HEAT.setdefault(k, [])
+    v.append(float(dbm))
+    del v[:-keep]
+    return k
+
+
+def heat_cells(cell=HEAT_CELL_M):
+    """→ [(중심 xy, 중앙값 dBm, 표본 수)]"""
+    out = []
+    for (ix, iy), v in sorted(HEAT.items()):
+        if v:
+            med = sorted(v)[len(v) // 2]
+            out.append(([(ix + 0.5) * cell, (iy + 0.5) * cell], med, len(v)))
+    return out
+
+
+def heat_color(dbm):
+    lv = "강" if dbm >= -60 else ("중" if dbm >= -72 else "약")
+    r, g, b = LEVEL_COLORS[lv]
+    return (r, g, b, 120)
+
+
 def log(rr, msg):
+    """kind "wifi" — 기기 자리(고정 카메라 · 로봇 위치) 위에 신호 막대와 연결 정보, 신호 시계열, Wi-Fi 신호 지도.
+    Wi-Fi 로 기기 · AP 위치를 추정해 그리지 않는다 (2026-12-02)"""
     rr.log(PATH, rr.Clear(recursive=True))
-    for a in msg.get("aps") or []:
-        x, y, z = a["xyz"]
-        rr.log("%s/aps/%s" % (PATH, a["name"]), rr.Points3D([[x, y, z]], colors=[AP_COLOR], radii=0.12,
-                                                            labels=["AP %s" % a["name"]]))
-        rr.log("%s/aps/%s/pole" % (PATH, a["name"]), rr.LineStrips3D([[[x, y, 0.0], [x, y, z]]], colors=[AP_COLOR],
-                                                                     radii=0.01))
-    by_ap = {}                                           # 같은 AP(가린 BSSID · SSID)에 붙은, 자리를 아는 기기들
     for d in msg.get("devices") or []:
         src = d["source"]
         if not d.get("at") and src in KNOWN:             # 메시지에 자리가 없으면 3D 창이 아는 소스 위치로
             d = dict(d, at=[round(float(v), 3) for v in KNOWN[src]])
-        if d.get("at") and d.get("ap_dist_m") is not None and (d.get("bssid") or d.get("ssid")):
-            by_ap.setdefault(d.get("bssid") or d.get("ssid"), []).append((d["at"][:2], d["ap_dist_m"]))
         col = LEVEL_COLORS.get(d.get("level"), LEVEL_COLORS[None])
-        est = d.get("est") or {}
         base = "%s/devices/%s" % (PATH, src)
-        if est.get("method") == "trilateration" and est.get("xyz"):
-            p = est["xyz"]
-            rr.log(base + "/position", rr.Points3D([p], colors=[col], radii=0.12, labels=[label_of(d) + " (추정)"]))
-            rr.log(base + "/error", rr.LineStrips3D([_ring(p, float(est.get("radius_m") or 1.0))], colors=[col],
-                                                     radii=0.015))
-        elif est.get("method") == "ring" and est.get("center"):
-            c = est["center"]
-            rr.log(base + "/ring", rr.LineStrips3D([_ring(c, float(est["radius_m"]))], colors=[col], radii=0.02,
-                                                    labels=[label_of(d) + " (이 원 어딘가)"]))
-        if d.get("at"):                                  # 지도에 놓인 기기 — 그 자리 위에 신호 막대와 연결 정보
+        if d.get("at"):                                  # 위치를 아는 기기 — 그 자리 위에 신호 막대와 연결 정보
             x, y, z = d["at"]
+            if d.get("signal_dbm") is not None:
+                heat_add((x, y), d["signal_dbm"])
             bars = {"강": 3, "중": 2, "약": 1}.get(d.get("level"), 0)
             top = max(z + 0.75, TAG_Z)                   # 벽(3D 창은 2 m 까지 그림) 위로 — 로봇 표시와 같은 높이
             rr.log(base + "/pole", rr.LineStrips3D([[[x, y, z], [x, y, top]]], colors=[col], radii=0.015))
@@ -98,24 +114,14 @@ def log(rr, msg):
                 extra.append("%.1f GHz" % (d["freq_mhz"] / 1000.0))
             if d.get("tx_mbps"):
                 extra.append("%.0f Mbps" % d["tx_mbps"])
-            if d.get("ap_dist_m") is not None:
-                extra.append("AP까지 약 %.1f m" % d["ap_dist_m"])
             rr.log(base + "/info", rr.Points3D([[x, y, top + 0.40]], colors=[col], radii=0.03,
                                                labels=[label_of(d) + (" " + ", ".join(extra) if extra else "")]))
-            rr.log(base + "/device", rr.Points3D([[x, y, max(0.05, z)]], colors=[DEVICE_COLOR], radii=0.09,
-                                                 labels=["Wi-Fi 기기 %s" % src]))     # 바닥 쪽 기기 자리
-            if d.get("ap_dist_m") and not est.get("xyz"):    # AP 위치를 모르면 「연결된 AP 는 이 원 어딘가」
-                rr.log(base + "/ap_ring", rr.LineStrips3D([_ring([x, y], float(d["ap_dist_m"]), z=max(0.05, z))],
-                                                          colors=[col], radii=0.012,
-                                                          labels=["연결된 AP (약 %.1f m 안)" % d["ap_dist_m"]]))
         if d.get("signal_dbm") is not None:
             rr.log("hud/wifi/%s/dbm" % src, rr.Scalars(float(d["signal_dbm"])))
-    if not (msg.get("aps") or []):                       # AP 자리를 모르면 기기들의 신호 거리로 어림 (2 대 이상)
-        for k, (key, pts) in enumerate(sorted(by_ap.items())):
-            g = ap_guess(pts)
-            if g is None:
-                continue
-            rr.log("%s/ap_guess/%d" % (PATH, k), rr.Points3D([[g[0], g[1], TAG_Z]], colors=[AP_COLOR], radii=0.12,
-                                                             labels=["AP 추정 (기기 %d대 신호, 부정확)" % len(pts)]))
-            rr.log("%s/ap_guess/%d/pole" % (PATH, k), rr.LineStrips3D([[[g[0], g[1], 0.0], [g[0], g[1], TAG_Z]]],
-                                                                    colors=[AP_COLOR], radii=0.01))
+    cells = heat_cells()
+    if cells:                                            # 신호 지도 — 바닥 칸 색 (강 초록, 중 주황, 약 빨강)
+        h = HEAT_CELL_M / 2.0 * 0.9
+        rr.log("map/wifi_heat", rr.Boxes3D(centers=[[c[0], c[1], 0.03] for c, _, _ in cells],
+                                           half_sizes=[[h, h, 0.01]] * len(cells),
+                                           colors=[heat_color(m) for _, m, _ in cells], fill_mode="solid",
+                                           labels=["%.0f dBm (%d번 잼)" % (m, n) for _, m, n in cells]))

@@ -47,3 +47,18 @@ def test_stale_frames_mean_off_even_if_server_counted_frames(monkeypatch):
     assert sp.probe_one("robot1", {"robot1": 10003}, {"robot1": "10.0.0.7"}, None, 0.5)["state"] == "ready"
     monkeypatch.setattr(sp, "_redis_age", lambda src, r: 2.0)
     assert sp.probe_one("robot1", {"robot1": 10003}, {"robot1": "10.0.0.7"}, None, 0.5)["state"] == "live"
+
+
+def test_down_reason_uses_last_wifi_signal(monkeypatch):
+    import json
+    import tools.source_probe as sp
+    monkeypatch.setattr(sp, "_health", lambda port, t: {"frames": 500, "status": {}})
+    monkeypatch.setattr(sp, "_redis_age", lambda src, r: 120.0)
+    monkeypatch.setattr(sp, "_tcp", lambda h, p, t: False)
+
+    class R:
+        def xrevrange(self, key, count=None):
+            return [(b"1000-0", {b"data": json.dumps({"signal_dbm": -84}).encode()}),
+                    (b"990-0", {b"data": json.dumps({"signal_dbm": -82}).encode()})]
+    out = sp.probe_one("robot1", {"robot1": 10003}, {"robot1": "10.0.0.7"}, R(), 0.5)
+    assert out["state"] == "down" and "약해 끊긴" in out["why"]

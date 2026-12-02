@@ -108,6 +108,31 @@ def _sender_running(script):
 
 
 def probe_one(src, ports, hosts, r, timeout):
+    out = _probe_one(src, ports, hosts, r, timeout)
+    if r is not None and out.get("state") in ("down", "ready"):      # 끊긴 까닭 — 끊기기 전 Wi-Fi 신호 (ds_resources/link.py)
+        try:
+            from ds_resources import link
+            hist = link.history(r, src)
+            if hist:
+                extra = link.why_down(link.state(hist))
+                if extra:
+                    out["why"] = (out.get("why") or "") + " · " + extra
+                    out["link"] = link.state(hist)
+        except Exception:  # noqa: BLE001
+            pass
+    elif r is not None and out.get("state") == "live":
+        try:
+            from ds_resources import link
+            st = link.read(r, src)
+            if st and st.get("weak"):
+                out["why"] = (out.get("why") or "") + " · 신호 약함 %d dBm — 끊길 수 있음" % st["dbm"]
+                out["link"] = st
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+def _probe_one(src, ports, hosts, r, timeout):
     out = {"source": src, "state": "unknown", "why": "", "port": ports.get(src)}
     h = _health(ports[src], timeout) if src in ports else None
     age = _redis_age(src, r)

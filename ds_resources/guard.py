@@ -163,6 +163,64 @@ def gpu_free_mb():
     return total - used
 
 
+def server_sources():
+    """데이터 서버가 받는 소스 — 이름표 ds_server.pid 의 명령줄 --on 뒤 이름들"""
+    try:
+        cmd = (PID_DIR / "ds_server.pid").read_text(encoding="utf-8").split("\t", 1)[1].split()
+    except (OSError, IndexError):
+        return []
+    out, on = [], False
+    for w in cmd:
+        if w == "--on":
+            on = True
+            continue
+        if on:
+            if w.startswith("--"):
+                break
+            out.append(w)
+    return out
+
+
+class LinkWatch:
+    """소스 기기 Wi-Fi 신호를 모아(twin/wifi.Collector, SSH 읽기만) 링크 상태(ds_link:<소스>)를 쓰고, 약해지면 알린다"""
+
+    def __init__(self, r, every=10.0, log=log):
+        self.r, self.every, self.log = r, every, log
+        self.col, self.hosts, self.warned = None, {}, {}
+
+    def step(self, now=None):
+        from ds_resources import link
+        try:
+            from ds_resources import settings as st
+            known = st.load_hosts() or {}
+        except Exception:  # noqa: BLE001
+            known = {}
+        hosts = {s: known[s] for s in server_sources() if known.get(s)}
+        if hosts != self.hosts:                         # 소스가 바뀌면 모으는 스레드를 새로
+            if self.col is not None:
+                self.col.close()
+            self.col = None
+            self.hosts = hosts
+            if hosts:
+                from ds_resources.twin import wifi
+                self.col = wifi.Collector(hosts, every=self.every, r=self.r, log=self.log).start()
+        out = {}
+        for src in hosts:
+            stt = link.state(link.history(self.r, src), now=now)
+            if not stt:
+                continue
+            link.write(self.r, src, stt)
+            out[src] = stt
+            was = self.warned.get(src, False)
+            if stt["weak"] and not was:
+                self.log("신호 약함: %s %d dBm (1분 중앙값 %d, %+.0f dB/분) — 끊김 대비: 입력 끊김 판단을 늦춤" % (
+                    src, stt["dbm"], stt["median_dbm"], stt["trend_db_min"]))
+            elif was and not stt["weak"]:
+                self.log("신호 회복: %s %d dBm" % (src, stt["dbm"]))
+            self.warned[src] = stt["weak"]
+        return out
+
+
 def danger(ram_mb, gpu_mb, ram_min=RAM_MIN_MB, gpu_spare=GPU_SPARE_MB):
     """→ 위험 까닭 글 또는 None"""
     if ram_mb is not None and ram_mb < ram_min:
@@ -185,6 +243,7 @@ def main(argv=None):
     log("자원 지킴이 — 스트림 예산 %.0f MB, 메모리 하한 %d MB, GPU 여유 %d MB, 위험 %d번 이어지면 %s 차례로 끔"
         % (a.budget_mb, RAM_MIN_MB, GPU_SPARE_MB, DANGER_TICKS, " → ".join(SHED_ORDER)))
     niced, ticks, last_report, net_seen = set(), 0, 0.0, set()
+    links = LinkWatch(r)
     while True:
         for k, mb, keep in redis_step(r, a.budget_mb):
             log("Redis %s %.0f MB → 최근 %d개만 남김" % (k, mb, keep))
@@ -198,6 +257,10 @@ def main(argv=None):
                         fh.write(keep)
             except OSError:
                 pass
+        try:
+            links.step()
+        except Exception as e:  # noqa: BLE001 — 신호 모으기 문제로 지킴이가 멈추지 않게
+            log("신호 확인 실패: %s" % e)
         for name in nice_step(niced):
             log("CPU 양보: %s 를 낮은 우선순위로 (실시간 처리 먼저)" % name)
         ram, gpu = mem_available_mb(), gpu_free_mb()

@@ -237,21 +237,19 @@ def test_find_start_pages_backwards():
     assert all(c == 5 for _m, c in r.calls) and len(r.calls) == 4
 
 
-def test_wifi_known_positions_and_ap_guess():
+def test_wifi_heat_map_from_known_positions():
     from ds_resources.twin import viewer_wifi as W
-    g = W.ap_guess([([0, 0], 5.0), ([10, 0], 5.0), ([0, 10], 9.0)])
-    assert g is not None and abs(g[0] - 5.0) < 0.6
-    assert W.ap_guess([([0, 0], 2.0)]) is None
-    mid = W.ap_guess([([0, 0], 1.0), ([4, 0], 3.0)])
-    assert abs(mid[0] - 1.0) < 1e-6
+    W.HEAT.clear()
     rr = RR()
-    W.KNOWN = {"robot1": [1.0, 2.0, 0.3], "pi13": [0.0, 0.0, 0.5], "rs": [3.0, 0.0, 1.2]}
-    msg = {"devices": [{"source": s, "signal_dbm": -50, "level": "강", "ap_dist_m": 3.0, "bssid": "aa:bb:cc:**:**:**"}
-                       for s in ("robot1", "pi13", "rs")]}
-    W.log(rr, msg)
-    paths = rr.paths()
-    assert "map/wifi/devices/robot1/device" in paths and "map/wifi/ap_guess/0" in paths
+    W.KNOWN = {"robot1": [1.1, 2.1, 0.3]}
+    for dbm in (-50, -52, -80):
+        W.log(rr, {"devices": [{"source": "robot1", "signal_dbm": dbm, "level": "강"}]})
+    cells = W.heat_cells()
+    assert len(cells) == 1 and cells[0][1] == -52 and cells[0][2] == 3      # 중앙값
+    assert "map/wifi_heat" in rr.paths() and "map/wifi/devices/robot1/bars/0" in rr.paths()
+    assert not [p for p in rr.paths() if "ap_guess" in p or p.endswith("/device")]
     W.KNOWN = {}
+    W.HEAT.clear()
 
 
 def test_robot_age_turns_grey():

@@ -159,7 +159,7 @@ ROBOT_COLORS = [[255, 140, 0], [0, 190, 255], [255, 60, 160], [120, 220, 60]]
 #: 3D 창에서 따로 켜고 끄는 표시 종류 — 왼쪽 패널의 map/<종류> 눈 아이콘, 또는 --hide 로 처음부터 숨김
 OVERLAYS = {"cloud": "지도 점", "position": "소스 위치(고정 카메라 · 로봇)", "views": "소스 시야", "labels": "탐지 이름",
             "scene": "상황 설명", "grid": "바닥 격자", "tracks": "추적 궤적",
-            "coverage": "바닥 칸(커버리지)", "zones": "구역", "wifi": "Wi-Fi 신호"}
+            "coverage": "바닥 칸(커버리지)", "zones": "구역", "wifi": "Wi-Fi 신호", "wifi_heat": "Wi-Fi 신호 지도"}
 #: 영상(video/<src>) · hud 는 map 밖 최상위 경로라 OVERLAYS(map/<종류>) 로 숨기지 않는다 — --layout 의 다른 칸에 나온다
 #: 예전 이름 → 지금 이름 (--hide 와 런처 설정 twinViewerArgs 호환)
 OVERLAY_ALIAS = {"cameras": "position", "robots": "position"}
