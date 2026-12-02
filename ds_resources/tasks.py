@@ -301,15 +301,36 @@ def _run_alive(pid):
         return False
 
 
-ERR_RE = re.compile(r"(Traceback \(most recent|^\S*(Error|Exception)\b.*:|\bERROR\b|오류|실패|끝남 \(코드 [1-9])")
-ERR_SKIP_RE = re.compile(r"(오류 없음|실패 0|WARN)")
-RESOLVE_LINES = 15       # 오류 뒤에 정상 줄이 이만큼 이어지면 「해결」로 본다
+ERR_RE = re.compile(r"(Traceback \(most recent|^\S*(Error|Exception)\b.*:|\bERROR\b|오류|실패|끝남 \(코드 [1-9]"
+                    r"|영상 안 됨|상태 .* 끊김|입력 끊김|노드 \S+ 빠짐|\bfailed\b|timed out|Stream timeout|하트비트 없음)")
+ERR_SKIP_RE = re.compile(r"(오류 없음|실패 0|해결됨|^WARN\b|자원 기억:)")
+RESOLVE_LINES = 15       # 소스를 모르는 오류는 그 뒤에 정상 줄이 이만큼 이어지면 「해결」로 본다
 ENDED_KEEP_S = 12 * 3600  # 끝난 실행 창은 이만큼 목록에 남긴다
+#: 소스 · 노드 이름 — 오류가 어느 기기 것인지 (그 기기가 다시 살아난 줄이 나와야 「해결」)
+SRC_TOKEN_RE = re.compile(r"\b(cam360(?:_slice)?|robot\d+|ep-\d+|realsense|drone\d*|a2|pi\d+|ds\d+)\b")
+RATE_RE = re.compile(r"\b([\w\-]+) 영상\s+([0-9.]+)장/초")      # 데이터 서버의 몇 초마다 줄
+UP_RE = re.compile(r"(입력 들어옴|다시 붙음|받는 중|처리 시작|복구)")
+
+
+def _recovered(line):
+    """이 줄로 다시 살아난 소스들 (집합)"""
+    up = set()
+    for name, rate in RATE_RE.findall(line):
+        try:
+            if float(rate) > 0:
+                up.add(name)
+        except ValueError:
+            pass
+    if UP_RE.search(line) and not ERR_RE.search(line):
+        up |= set(SRC_TOKEN_RE.findall(line))
+    return up
 
 
 def scan_errors(lines, ended_rc=None):
-    """로그 줄들 → [{line, text, state: current|resolved}]. Traceback 묶음은 마지막 예외 줄 하나로.
-    오류 뒤에 정상 줄이 RESOLVE_LINES 넘게 이어지면 resolved, 아니면 current. 0 이 아닌 코드로 끝났으면 마지막 오류는 current"""
+    """로그 줄들 → [{line, text, state: current|resolved, sources}]. Traceback 묶음은 마지막 예외 줄 하나로.
+    기기(소스 · 노드) 오류는 그 기기가 다시 살아난 줄(영상 장/초 > 0, 입력 들어옴 …)이 뒤에 있어야 resolved.
+    기기를 모르는 오류는 뒤에 다른 오류가 오거나 정상 줄이 RESOLVE_LINES 넘게 이어지면 resolved.
+    같은 오류가 되풀이되면 앞의 것은 resolved(지금 것은 마지막 하나). 0 이 아닌 코드로 끝났으면 마지막 오류는 current"""
     errs = []
     in_tb = False
     for i, ln in enumerate(lines):
@@ -323,15 +344,28 @@ def scan_errors(lines, ended_rc=None):
             if ln[:1] in (" ", "\t") or t.startswith(("File ", "^", "~", "...")):
                 continue
             in_tb = False
-            errs.append({"line": i, "text": t[:200]})
+            errs.append({"line": i, "text": t[:200], "sources": sorted(set(SRC_TOKEN_RE.findall(t)))})
             continue
         if ERR_RE.search(t) and not ERR_SKIP_RE.search(t):
-            errs.append({"line": i, "text": t[:200]})
+            errs.append({"line": i, "text": t[:200], "sources": sorted(set(SRC_TOKEN_RE.findall(t)))})
     n = len(lines)
+    ups = {}                                          # 줄 번호 → 다시 살아난 소스
+    for i, ln in enumerate(lines):
+        u = _recovered(ln)
+        if u:
+            ups[i] = u
+    def key(e):
+        return re.sub(r"[\d.:]+", "#", e["text"])[:80]
+    last_of = {}
     for k, e in enumerate(errs):
-        nxt = errs[k + 1]["line"] if k + 1 < len(errs) else n
-        normal = sum(1 for ln in lines[e["line"] + 1:nxt] if ln.strip())
-        e["state"] = "resolved" if (k + 1 < len(errs) or normal > RESOLVE_LINES) else "current"
+        last_of[key(e)] = k
+    for k, e in enumerate(errs):
+        if e["sources"]:
+            back = any(i > e["line"] and (u & set(e["sources"])) for i, u in ups.items())
+            e["state"] = "resolved" if (back or last_of[key(e)] != k) else "current"
+        else:                                          # 기기를 모름 — 같은 오류가 다시 나왔거나 뒤에 정상 줄이 충분하면 해결
+            normal = sum(1 for ln in lines[e["line"] + 1:] if ln.strip() and not ERR_RE.search(ln))
+            e["state"] = "resolved" if (last_of[key(e)] != k or normal > RESOLVE_LINES) else "current"
     if ended_rc not in (None, 0) and errs:
         errs[-1]["state"] = "current"
     return errs
@@ -359,7 +393,15 @@ def _log_view(p, tail_n, ended_rc=None):
     start = max(0, len(lines) - tail_n) if tail_n > 0 else len(lines)
     marks = [{"line": e["line"] - start, "state": e["state"]} for e in errs if e["line"] >= start]
     state = "current" if any(e["state"] == "current" for e in errs) else ("resolved" if errs else None)
-    return "\n".join(lines[start:]), marks, [{"text": e["text"], "state": e["state"]} for e in errs[-8:]], state
+    seen, summ = set(), []
+    for e in reversed(errs):                          # 최근 것부터, 같은 글은 가장 최근 것 하나로
+        k = re.sub(r"[\d.:]+", "#", e["text"])[:80]
+        if k in seen:
+            continue
+        seen.add(k)
+        summ.append({"text": e["text"], "state": e["state"]})
+    summ.sort(key=lambda e: e["state"] != "current")
+    return "\n".join(lines[start:]), marks, summ[:8], state
 
 
 def run_windows(tail_n=TAIL_LIST, now=None):

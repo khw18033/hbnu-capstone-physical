@@ -77,3 +77,41 @@ def test_frame_age_from_header():
     h = json.dumps({"ts_ms": 1000_000.0})
     assert abs(lz.frame_age_s(h, now=1060.0) - 60.0) < 1e-6
     assert lz.frame_age_s(None) is None and lz.frame_age_s("x") is None
+
+
+def test_odometry_follows_after_good_match_and_rematches_when_due():
+    """한 번 잘 맞으면 주행 기록으로 따라가고(매칭 안 함), 시간 · 거리 · 튐이면 다시 맞춘다"""
+    import math
+    import numpy as np
+    from ds_resources.twin import localize as lz
+
+    calls = {"match": 0}
+    state = {"position": {"x": 0.0, "y": 0.0, "heading_deg": 0.0}}
+    pubs = []
+    loc = lz.RobotLocalizer({"r": "u"}, publish=pubs.append, fetch=lambda url: (np.zeros((8, 8, 3), np.uint8), dict(state)))
+
+    def fake_locate(name, bgr):
+        calls["match"] += 1
+        ox, oy = state["position"]["x"], state["position"]["y"]
+        T = np.eye(4)
+        T[:3, :3] = np.array([[0, 0, 1], [1, 0, 0], [0, 1, 0]], float)   # 광축(z)이 지도 +y? → yaw 계산용
+        T[:3, 3] = [10 + ox, 20 + oy, 0.3]                                    # 지도 = 주행 기록 + (10, 20)
+        loc.last_T[name] = T
+        return {"xyz": list(T[:3, 3]), "yaw_deg": lz.yaw_of(T), "inliers": 80, "reproj_px": 1.0, "_T": T}
+    loc.locate = fake_locate
+    loc.step(now=0.0)
+    assert calls["match"] == 1 and loc.anchor["r"]
+    for k in range(1, 10):                                   # 1초마다 0.1 m 씩 (기준에서 0.9 m, 9초)
+        state["position"]["x"] = 0.1 * k
+        loc.step(now=float(k))
+    assert calls["match"] == 1                               # 매칭 없이 따라감
+    last = pubs[-1]["pose"]
+    assert last.get("via") == "odom"
+    yaw = loc.anchor["r"]["map"][2]
+    ex, ey = 10 + 0.9 * math.cos(yaw), 20 + 0.9 * math.sin(yaw)   # 주행 기록 x 가 지도에서 카메라 방향으로 간다
+    assert abs(last["xyz"][0] - ex) < 0.05 and abs(last["xyz"][1] - ey) < 0.05
+    loc.step(now=40.0)                                       # 30초 지남 → 다시 맞춤
+    assert calls["match"] == 2
+    state["position"]["x"] = 9.0                             # 튐 → 기준 버리고 맞춤
+    loc.step(now=41.0)
+    assert calls["match"] == 3

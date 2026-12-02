@@ -59,6 +59,7 @@ $Str["tasks_log_none"]   = @{ ko = "로그 — 위에서 작업을 고르면 마
 $Str["tasks_log_empty"]  = @{ ko = "(아직 출력 없음)"; en = "(no output yet)" }
 $Str["tasks_err_now"]    = @{ ko = "오류"; en = "Error" }
 $Str["tasks_err_old"]    = @{ ko = "해결"; en = "Resolved" }
+$Str["tasks_err_sum"]    = @{ ko = "● 지금 오류 {0}건:"; en = "● {0} current error(s):" }
 $Str["tasks_err_tip"]    = @{ ko = "오류 (빨강: 지금, 회색: 해결)"; en = "Errors (red: now, grey: resolved)" }
 $Str["tasks_rc"]         = @{ ko = "종료 코드 {0}"; en = "exit code {0}" }
 $Str["tasks_unread"]     = @{ ko = "작업 목록을 못 읽음 — WSL · venv 를 확인하세요"; en = "Could not read the task list — check WSL and the venv" }
@@ -287,6 +288,18 @@ function Tasks-Render($rows) {
         $ui.summary.Text = ((L "tasks_sum") -f $cnt["running"], $cnt["queued"], $cnt["done"], $cnt["failed"]) + "   ·   " + (L "tasks_sum_note")
     }
     $ui.summary.ForeColor = $Theme.muted
+    # 지금 오류 요약 — 실행 창 로그에서 찾은 것(기기 끊김 · 노드 빠짐 · 예외 …). 있으면 요약 줄을 빨강으로 (2026-12-02)
+    $now = @()
+    foreach ($x in $script:TasksRows) {
+        if ($null -eq $x.PSObject.Properties["errors"]) { continue }
+        foreach ($e in @($x.errors)) { if ($e.state -eq "current") { $now += ([string]$e.text -replace '^\[[^\]]*\]\s*', '' -replace '^\d\d:\d\d:\d\d\s+', '') } }
+    }
+    if ($now.Count) {
+        $short = @($now | Select-Object -First 3 | ForEach-Object { if ($_.Length -gt 60) { $_.Substring(0, 60) + "…" } else { $_ } })
+        $ui.summary.Text = ((L "tasks_err_sum") -f $now.Count) + "  " + ($short -join "  |  ")
+        $ui.summary.ForeColor = $Theme.err_fg
+        $ui.tip.SetToolTip($ui.summary, ($now -join "`n"))
+    }
     $ui.clear.Enabled = (@($script:TasksRows | Where-Object { $_.status -in @("done", "failed", "cancelled") }).Count -gt 0)
     Tasks-ShowLog
     Tasks-Badge

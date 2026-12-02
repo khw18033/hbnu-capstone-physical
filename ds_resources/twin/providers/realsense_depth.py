@@ -67,6 +67,32 @@ def drop_grazing(depth, fx, fy, cx, cy, max_deg, step=2):
     return np.where(bad, 0.0, depth).astype(np.float32)
 
 
+def spatial_filter(depth, fill_k=5, fill_min=0.6, rel=0.03):
+    """RealSense 공간 필터를 흉내 낸 것 (2026-12-02) — 센서 SDK 없이 저장된 깊이에도 쓴다.
+    1) 작은 구멍 메우기: 0 인 화소의 fill_k×fill_k 이웃 중 fill_min 넘게 값이 있으면 그 평균으로
+    2) 경계 지키는 다듬기: 3×3 이웃 중 자기와 상대 차가 rel 안인 값만 평균 (물체 경계를 넘어 섞지 않는다)"""
+    d = np.asarray(depth, np.float32)
+    valid = (d > 0).astype(np.float32)
+    ksz = (fill_k, fill_k)
+    s = cv2.boxFilter(d, -1, ksz, normalize=False)
+    c = cv2.boxFilter(valid, -1, ksz, normalize=False)
+    hole = (d <= 0) & (c >= fill_min * fill_k * fill_k)
+    out = d.copy()
+    out[hole] = (s[hole] / np.maximum(c[hole], 1))
+    acc = np.zeros_like(out)
+    cnt = np.zeros_like(out)
+    h, w = out.shape
+    pad = np.pad(out, 1, mode="edge")
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            nb = pad[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
+            ok = (nb > 0) & (np.abs(nb - out) <= rel * np.maximum(out, 1e-3))
+            acc += np.where(ok, nb, 0)
+            cnt += ok
+    sm = np.where(cnt > 0, acc / np.maximum(cnt, 1), 0).astype(np.float32)
+    return np.where(out > 0, sm, 0).astype(np.float32)
+
+
 class Provider:
     name = "realsense_depth"
     default_source = "realsense"
@@ -81,11 +107,12 @@ class Provider:
         self.calib = calib
         self.stride = int(cfg.get("stride", 2))
         self.min_d = float(cfg.get("min_depth_m", 0.3))
-        self.max_d = float(cfg.get("max_depth_m", 4.0))
+        self.max_d = float(cfg.get("max_depth_m", 6.0))      # 4 → 6 m (2026-12-02 녹화본 비교: 바닥 면적 +28~43 %)
         self.disc_rel = float(cfg.get("disc_rel", 0.04))
         self.edge_rel = float(cfg.get("edge_rel", 0.03))
         self.grazing_deg = float(cfg.get("grazing_deg", 0.0))
         self.grazing_step = int(cfg.get("grazing_step", 2))
+        self.spatial = bool(cfg.get("spatial", True))       # 작은 구멍 메우기 + 경계 지키는 다듬기 (spatial_filter)
         self.T_color_depth = np.asarray(calib.get("T_color_depth", np.eye(4)), dtype=np.float64)
         self.color = calib.get("color")
         self.dist = np.asarray((self.color or {}).get("coeffs", [0] * 5), dtype=np.float64)
@@ -114,6 +141,8 @@ class Provider:
         if depth is None:
             return []
         depth = np.asarray(depth, dtype=np.float32)
+        if self.spatial:
+            depth = spatial_filter(depth)
         if self.edge_rel > 0:
             med = cv2.medianBlur(depth, 5)
             flying = np.abs(depth - med) > self.edge_rel * np.maximum(med, 1e-3)

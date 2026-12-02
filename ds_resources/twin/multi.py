@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,26 @@ from ds_resources.twin import sources
 from ds_resources.twin.providers import load as load_provider
 
 REPO = Path(__file__).resolve().parents[2]
+#: 둘째 이후 고정 카메라 — 초당 몇 장 받나, 몇 장을 합치나 (2026-12-02 녹화본 비교: 6 m + 공간 필터 + 중앙값 5장이
+#: 바닥 면적 +28 %, 장 사이 흔들림 9 mm → 거의 0, 바닥 평탄도 차 0.07 cm)
+LIVE_FPS = 3.0
+FUSE_FRAMES = 5
+MIN_FRAC = 0.3
+
+
+def median_depth(frames, min_frac=MIN_FRAC):
+    """깊이 장들 → 화소별 중앙값 (0 은 없음으로 보고 뺀다). 값 있는 장이 min_frac 미만인 화소는 0"""
+    if len(frames) == 1:
+        return np.asarray(frames[0], np.float32)
+    st = np.stack([np.asarray(f, np.float32) for f in frames])
+    st = np.where(st > 0, st, np.nan)
+    cnt = np.sum(~np.isnan(st), axis=0)
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)       # 모두 없는 화소
+        md = np.nanmedian(st, axis=0)
+    md = np.where(cnt >= max(1, int(np.ceil(min_frac * len(frames)))), md, 0.0)
+    return np.nan_to_num(md).astype(np.float32)
 POSES = REPO / "config" / "twin_poses.json"
 NEED_FIXES = 3          # 서로 AGREE_M 안에서 맞은 자세가 이만큼 모이면 정한다
 AGREE_M = 0.5
@@ -56,6 +77,7 @@ class ExtraCamera:
         self.method = "manual" if self.T is not None else None
         self.fixes = []
         self.latest = None
+        self.recent = deque(maxlen=FUSE_FRAMES)          # 최근 깊이 장들 — 중앙값으로 합쳐 잡음을 줄인다
         self.parts = None
         self.stop = threading.Event()
         self.thread = None
@@ -65,8 +87,10 @@ class ExtraCamera:
     def start(self):
         def run():
             try:
-                for fr in sources.live(self.url, fps=1.0, stop=self.stop.is_set):
+                for fr in sources.live(self.url, fps=LIVE_FPS, stop=self.stop.is_set):
                     self.latest = fr
+                    if fr.get("depth_m") is not None:
+                        self.recent.append(np.asarray(fr["depth_m"], np.float32))
             except Exception as e:  # noqa: BLE001
                 self.log("%s: 영상 받기 멈춤 (%s)" % (self.name, e))
         self.thread = threading.Thread(target=run, daemon=True)
@@ -75,11 +99,21 @@ class ExtraCamera:
     def views(self):
         return lz.views_of(self.prov, self.latest) if self.latest is not None else []
 
+    def fused(self):
+        """최근 장들의 화소별 중앙값 깊이 (값 있는 장이 MIN_FRAC 넘는 화소만). 장이 하나면 그것"""
+        q = list(getattr(self, "recent", None) or [])
+        if not q:
+            return None
+        return median_depth(q)
+
     def step(self, tmap, loc):
         """최근 장으로 자세를 찾거나(아직이면) 점을 더한다 → 더한 복셀 수"""
         fr = self.latest
         if fr is None:
             return 0
+        fd = self.fused()
+        if fd is not None and fd.shape == np.asarray(fr.get("depth_m")).shape:
+            fr = dict(fr, depth_m=fd)                    # 점은 합친 깊이로 (매칭 · 자세는 색 영상이라 같다)
         parts = self.prov.points(fr)
         if self.T is None:
             best = None

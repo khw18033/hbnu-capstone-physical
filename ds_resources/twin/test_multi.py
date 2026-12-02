@@ -121,3 +121,13 @@ def test_scene_text_from_vlm_rides_on_the_camera():
     assert got["text"].startswith("사람") and got["xyz"] == [1.0, 2.0, 1.9]
     assert L.Labeler(R(L.VLM_MAX_AGE_S + 5), {}, None, None, None).scene_text("cam360", T) is None
     assert L.Labeler(R(5), {}, None, None, None).scene_text("ep-001", T) is None
+
+
+def test_median_depth_ignores_holes():
+    import numpy as np
+    from ds_resources.twin import multi
+    a = np.array([[1.0, 0.0], [2.0, 3.0]], np.float32)
+    b = np.array([[1.2, 0.0], [0.0, 3.2]], np.float32)
+    c = np.array([[1.1, 5.0], [2.2, 0.0]], np.float32)
+    m = multi.median_depth([a, b, c], min_frac=0.5)
+    assert abs(m[0, 0] - 1.1) < 1e-6 and m[0, 1] == 0.0 and abs(m[1, 0] - 2.1) < 1e-6

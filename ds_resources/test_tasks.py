@@ -263,7 +263,7 @@ def test_run_windows_listed_with_log(tmp_path, monkeypatch):
 def test_scan_errors_current_and_resolved():
     from ds_resources import tasks as T
     lines = ["시작", "Traceback (most recent call last):", '  File "a.py", line 1', "RuntimeError: 포트 사용 중",
-             ] + ["정상 %d" % i for i in range(20)] + ["로봇 위치 특정 오류: CUDA error"]
+             ] + ["정상 %d" % i for i in range(20)] + ["로봇 위치 특정 오류: CUDA error"]   # 앞 오류 뒤 정상 20줄 → 해결
     errs = T.scan_errors(lines)
     assert [e["text"] for e in errs] == ["RuntimeError: 포트 사용 중", "로봇 위치 특정 오류: CUDA error"]
     assert [e["state"] for e in errs] == ["resolved", "current"]
@@ -278,3 +278,17 @@ def test_ended_window_listed(tmp_path, monkeypatch):
     rows = T.run_windows(10)
     assert rows and rows[0]["status"] == "failed" and rows[0]["error_state"] == "current"
     assert rows[0]["log_marks"][-1]["state"] == "current"
+
+
+def test_device_errors_resolve_only_when_device_returns():
+    from ds_resources import tasks as T
+    lines = ["[21:00] robot1 영상 안 됨 http://x/stream/1 (TimeoutError: timed out) — 다시 붙는 중"] + \
+            ["  robot1 영상   0.0장/초 (누적 2)"] * 30 + \
+            ["20:59:13 failed    180초 안에 하트비트 없음 — 옮길 노드 없음",
+             "20:56:12 replanned 노드 pi6 빠짐 (Ready 아님 · stale 31초)"]
+    errs = T.scan_errors(lines)
+    by = {e["text"][:20]: e["state"] for e in errs}
+    assert errs[0]["state"] == "current"                        # 0.0장/초 — 아직 안 돌아옴
+    lines2 = lines + ["  robot1 영상   3.0장/초 (누적 40)"]
+    assert T.scan_errors(lines2)[0]["state"] == "resolved"     # 영상이 다시 들어옴
+    assert any("하트비트" in e["text"] and e["state"] == "current" for e in errs)

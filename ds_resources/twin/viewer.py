@@ -628,7 +628,7 @@ def _log_robot(rr, msg, colors):
     x, y = float(xyz[0]), float(xyz[1])
     rr.log(base + "/beacon", rr.LineStrips3D([[[x, y, 0.0], [x, y, BEACON_M]]], colors=[c], radii=0.025))
     rr.log(base + "/position", rr.Points3D([[x, y, BEACON_M + 0.08]], colors=[c], radii=0.14,
-                                           labels=["로봇 %s" % name]))         # 이모지는 3D 창 글꼴에 없다
+                                           labels=["로봇 %s%s" % (name, " (주행 기록)" if pose.get("via") == "odom" else "")]))
     ring = [[x + 0.45 * math.cos(a), y + 0.45 * math.sin(a), 0.01] for a in np.linspace(0, 2 * math.pi, 33)]
     rr.log(base + "/ring", rr.LineStrips3D([ring], colors=[c], radii=0.012))
     rr.log(base + "/heading", rr.Arrows3D(origins=[[x, y, 0.25]], vectors=[[0.7 * math.cos(yaw), 0.7 * math.sin(yaw), 0.0]],

@@ -152,6 +152,53 @@ def fetch_jpeg(url, timeout=3.0, max_age_s=FRAME_STALE_S):
     return img
 
 
+def fetch_frame(url, timeout=3.0, max_age_s=FRAME_STALE_S):
+    """최근 장 → (bgr, 로봇 상태 dict 또는 None). 상태는 데이터 서버 /frame 의 X-State (로봇 주행 기록 position 등)"""
+    with urllib.request.urlopen(url, timeout=timeout) as r:   # noqa: S310 — 이 기기 데이터 서버 주소만 준다
+        age = frame_age_s(r.headers.get("X-Frame-Meta"))
+        if max_age_s and age is not None and age > max_age_s:
+            raise StaleFrame("영상 끊김 (마지막 장 %d초 전)" % age)
+        try:
+            state = json.loads(r.headers.get("X-State") or "null")
+        except ValueError:
+            state = None
+        data = r.read()
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError("그림이 아님: %s" % url)
+    return img, state
+
+
+# ---- 주행 기록(오도메트리)으로 따라가기 (2026-12-02) — 한 번 잘 맞으면 매칭을 덜 한다
+GOOD_INLIERS = 40       # 이만큼 맞으면 기준(앵커)으로 삼는다
+REMATCH_S = 30.0        # 기준을 잡은 뒤 이 시간이 지나면 다시 맞춰 본다
+REMATCH_M = 2.0         # 기준에서 이만큼 움직이면 다시 맞춰 본다 (주행 기록 오차가 쌓인다)
+JUMP_M = 1.5            # 한 번에 이만큼 튀면 주행 기록이 다시 시작된 것 — 기준을 버린다
+RETRY_S = 5.0           # 다시 맞추기가 실패하면 이만큼 뒤에 또
+
+
+def odom_of(state):
+    """로봇 상태 → (x, y, heading 라디안) 또는 None"""
+    p = (state or {}).get("position") if isinstance(state, dict) else None
+    if not isinstance(p, dict) or p.get("x") is None or p.get("y") is None:
+        return None
+    try:
+        return float(p["x"]), float(p["y"]), math.radians(float(p.get("heading_deg") or 0.0))
+    except (TypeError, ValueError):
+        return None
+
+
+def odom_predict(anchor, odom):
+    """기준(지도 자세 · 주행 기록)과 지금 주행 기록 → 지금 지도 (x, y, yaw 라디안). sign 은 주행 기록 손잡이(±1)"""
+    mx, my, myaw = anchor["map"]
+    ox, oy, oyaw = anchor["odom"]
+    sg = anchor.get("sign", 1.0)
+    dx, dy = odom[0] - ox, sg * (odom[1] - oy)
+    rot = myaw - sg * oyaw
+    c, s_ = math.cos(rot), math.sin(rot)
+    return mx + c * dx - s_ * dy, my + s_ * dx + c * dy, myaw + sg * (odom[2] - oyaw)
+
+
 def yaw_of(T_map_cam):
     """카메라 광축(z)을 지도 바닥면에 내린 방향 (도, x 축에서 반시계)"""
     f = T_map_cam[:3, :3] @ np.array([0.0, 0.0, 1.0])
@@ -162,7 +209,7 @@ class RobotLocalizer:
     """로봇마다 최근 장을 지도에 맞춘다. matcher 는 extract · keypoints · match_idx 를 가진 것(시험에서 바꿔 끼운다)."""
 
     def __init__(self, robots, publish, log=print, matcher=None, every_s=1.0, top_k=3, min_inliers=20,
-                 fetch=fetch_jpeg, cfg_dir=None, max_width=640):
+                 fetch=fetch_frame, cfg_dir=None, max_width=640):
         self.robots = dict(robots)                         # 이름 → /frame 주소
         self.publish, self.log = publish, log
         self.M = matcher
@@ -173,6 +220,9 @@ class RobotLocalizer:
         self.kfs = []
         self.trails = {n: deque(maxlen=300) for n in self.robots}
         self.last_T = {}
+        self.anchor = {}                                   # 이름 → {map (x, y, yaw), odom (x, y, yaw), z, R, t, sign}
+        self.last_odom = {}
+        self.next_match = {}
         self.lock = threading.Lock()
         # 특징점 모델(GPU)은 한 번에 한 스레드만 — 로봇 위치 스레드와 지도 키프레임(본 스레드)이 같은 모델을 동시에 돌리다
         # CUDA error: unknown error 로 러너가 통째로 죽었다 (2026-12-02)
@@ -261,19 +311,78 @@ class RobotLocalizer:
         st["last_why"] = ""
         self.trails[name].append(xyz)
         return {"xyz": xyz, "yaw_deg": round(yaw_of(T), 2), "inliers": res["n_inliers"],
-                "reproj_px": res["reproj_median_px"]}
+                "reproj_px": res["reproj_median_px"], "_T": T}
 
-    def step(self):
+    def _set_anchor(self, name, T, odom, now):
+        """잘 맞은 자세 T 와 그때 주행 기록으로 기준을 잡는다. 앞 기준이 있으면 주행 기록 손잡이(±1)를 맞춰 본다"""
+        mx, my = float(T[0, 3]), float(T[1, 3])
+        myaw = math.radians(yaw_of(T))
+        prev = self.anchor.get(name)
+        sign = prev.get("sign", 1.0) if prev else 1.0
+        if prev and math.hypot(odom[0] - prev["odom"][0], odom[1] - prev["odom"][1]) > 0.5:
+            errs = {}
+            for sg in (1.0, -1.0):                         # 어느 손잡이가 새 매칭 자리를 더 잘 맞히나
+                px, py, _ = odom_predict(dict(prev, sign=sg), odom)
+                errs[sg] = math.hypot(px - mx, py - my)
+            sign = min(errs, key=errs.get)
+        self.anchor[name] = {"map": (mx, my, myaw), "odom": odom, "z": float(T[2, 3]), "R": np.asarray(T)[:3, :3].copy(),
+                             "t": now, "sign": sign}
+        self.stats[name]["anchored"] = True
+
+    def _odom_pose(self, name, odom):
+        """기준 + 주행 기록 → 자세 dict (매칭 없이)"""
+        a = self.anchor[name]
+        x, y, yaw = odom_predict(a, odom)
+        dyaw = yaw - a["map"][2]
+        Rz = np.array([[math.cos(dyaw), -math.sin(dyaw), 0], [math.sin(dyaw), math.cos(dyaw), 0], [0, 0, 1]])
+        T = np.eye(4)
+        T[:3, :3] = Rz @ a["R"]
+        T[:3, 3] = [x, y, a["z"]]
+        self.last_T[name] = T
+        xyz = [round(x, 3), round(y, 3), round(a["z"], 3)]
+        self.trails[name].append(xyz)
+        self.stats[name]["odom"] = self.stats[name].get("odom", 0) + 1
+        return {"xyz": xyz, "yaw_deg": round(math.degrees(yaw), 2), "inliers": None, "via": "odom"}
+
+    def step(self, now=None):
+        now = time.time() if now is None else now
         for name, url in self.robots.items():
             try:
-                bgr = self.fetch(url)
+                got = self.fetch(url)
             except StaleFrame as e:
                 self.stats[name]["last_why"] = str(e)
                 continue
             except Exception as e:  # noqa: BLE001 — 그 로봇 영상이 아직 없을 수 있다
                 self.stats[name]["last_why"] = "영상 없음 (%s)" % type(e).__name__
                 continue
-            pose = self.locate(name, bgr)
+            bgr, state = got if isinstance(got, tuple) else (got, None)
+            odom = odom_of(state)
+            a = self.anchor.get(name)
+            prev = self.last_odom.get(name)
+            if odom is not None:
+                self.last_odom[name] = odom
+            if a is not None and odom is not None and prev is not None and \
+                    math.hypot(odom[0] - prev[0], odom[1] - prev[1]) > JUMP_M:
+                self.anchor.pop(name, None)                # 주행 기록이 다시 시작됨 — 기준을 버리고 다시 맞춘다
+                a = None
+                self.log("%s: 주행 기록이 튀어 기준을 버림 — 다시 특징점 매칭" % name)
+            due = a is None or odom is None or now - a["t"] >= REMATCH_S or \
+                math.hypot(odom[0] - a["odom"][0], odom[1] - a["odom"][1]) >= REMATCH_M
+            if due and now < self.next_match.get(name, 0.0) and a is not None and odom is not None:
+                due = False                                # 다시 맞추기가 막 실패했다 — 조금 쉬었다
+            pose = None
+            if due:
+                pose = self.locate(name, bgr)
+                if pose:
+                    T = pose.pop("_T")
+                    if odom is not None and (pose.get("inliers") or 0) >= GOOD_INLIERS:
+                        self._set_anchor(name, T, odom, now)
+                    elif a is not None:
+                        a["t"] = now                       # 맞긴 했지만 기준으로 삼기엔 약함 — 기준은 그대로, 시계만
+                else:
+                    self.next_match[name] = now + RETRY_S
+            if pose is None and self.anchor.get(name) is not None and odom is not None:
+                pose = self._odom_pose(name, odom)         # 매칭 없이 주행 기록으로 (GPU 를 쓰지 않는다)
             if pose:
                 self.publish({"kind": "robot_pose", "schema": "twin/1", "source": name,
                               "ts_ms": int(time.time() * 1000), "pose": pose,
