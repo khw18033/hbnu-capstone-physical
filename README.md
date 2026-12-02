@@ -299,8 +299,22 @@ continuous jog, step size or speed, and a path designer.
   ("만드는 작업", for streams such as tracking) and the change log.
 - **Scan:** missions with a scan target turn the robot 45° at a time through
   eight angles, take the data stream's verdict, bearing and distance for each
-  angle, compute the move and drive to the target. The stop distance can be
-  changed before the move.
+  angle, compute the move and drive to the target. The robot turns to the next
+  angle only after that angle's image arrives; if it does not, the page asks
+  again on the spot and stops the run after 60 seconds without one. If the scan
+  desk refuses to prepare (`no_vision`) or preparing runs late, the page asks
+  again on its own.
+- **Path planning:** change these in the action items of the "이동 경로 산출"
+  (path planning) task before the move. A change re-plans the path, and the new
+  path leaves only after you press "이 경로로 이동" (move along this path).
+  - "정지 거리" (stop distance): how far in front of the target to stop.
+  - "거리 보정" (distance correction): a and b in `real = a × measured + b`.
+    Defaults are a 0.85, b 0. Enter a tape-measured distance (cm) in
+    "실측으로 맞추기" (fit to real distance) to fit a to that run. It is kept in
+    the browser across reloads.
+  - "거리 무시하고 진행" (ignore distance and proceed): when the data stream
+    marks the distance unreliable and no path is planned, a person overrides
+    that verdict.
 - **Inference video node** puts the same video next to a task on the canvas.
 
 #### 8. Node canvas
@@ -410,9 +424,12 @@ with an English copy (`*.en.json`). The sentence is what to say or type.
 | 월류방어벽 자동 개폐 (flood wall) | 월류방어벽 자동 개폐 시스템을 가동해. | Script playback |
 | 415호에서 503호로 (room 415 to 503) | 415호에서 503호로 이동해줘 | Script playback, the first demo mission |
 
-Three older missions that use the earlier detection path stay in the folder
-but are not listed as examples. After adding a mission, restart `npm run dev`
-so the gateway loads it.
+Three older missions that use the earlier detection path stay in the folder.
+Of these, only "박스 앞까지 이동" (move to the box) is listed as an example,
+marked "옛 탐지기 (:8000)" (old detector). Its sentence is the same as the new
+mission's, so the "탐지 방식" (detection mode) setting in connection management
+decides which one matches. After adding a mission, restart `npm run dev` so the
+gateway loads it.
 
 ## Connecting the other parts
 
@@ -451,6 +468,9 @@ negative control that must fail when the check is disabled.
 | `llama-server` exits | Usually out of VRAM | Use the 4B model or set `GEN_LAB_NGL=20` |
 | "{name} 에 결과가 오는 모델이 없습니다" | The port answers but no model runs | Start a detection feature on the data stream |
 | "추론 포트 후보 n곳, 상세에서 고르세요" | Several ports match the device | Choose a port in the camera tab |
+| "멈춤: prepare, no_vision" or "timeout" | The targeted detection results the scan desk uses are late or stopped. The first run after the vision process restarts is slow while it loads models | If it still stops after the page asks again, check that targeted detection runs for that device in the data stream |
+| A scan stays at one angle | It is waiting for that angle's image; slow targeted detection makes this long | After 60 seconds without one it stops with "멈춤: mark, no_frame". Check the data stream's targeted detection speed |
+| The robot stops at the wrong distance from the target | The camera's distance estimate is off | Change a and b in "거리 보정" under path planning, or use "실측으로 맞추기" |
 | A key does nothing | Typing, a mission drives the device, or no broker | Click an empty area, stop the mission, or check the connection |
 | No mission record | Not started from `npm run dev`, or not started | Use `npm run dev` and press "▶ 임무 시작" |
 | Screen is tangled | | "↺ 초기화" twice; device connections stay |
