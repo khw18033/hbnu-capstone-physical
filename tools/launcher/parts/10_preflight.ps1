@@ -19,6 +19,8 @@ $Str["pf_checking"] = @{ ko = "시작 점검 중…"; en = "Checking this machin
 $Str["pf_ok"]       = @{ ko = "점검 이상 없음"; en = "All checks passed" }
 $Str["pf_unknown"]  = @{ ko = "점검 결과를 못 읽었습니다"; en = "Could not read the check result" }
 $Str["pf_fix"]      = @{ ko = "고치기"; en = "Fix" }
+$Str["pf_sudo_win"] = @{ ko = "관리자 권한이 필요해 새 창에서 돌립니다. 그 창에 WSL 비밀번호를 넣고, 끝나면 「다시 점검」을 누르세요.";
+                         en = "This needs admin rights, so it runs in a new window. Enter your WSL password there, then press Recheck." }
 $Str["pf_recheck"]  = @{ ko = "다시 점검"; en = "Re-check" }
 $Str["pf_fixing"]   = @{ ko = "고치는 중…"; en = "Fixing..." }
 $Str["pf_fix_fail"] = @{ ko = "고치지 못했습니다"; en = "Could not fix it" }
@@ -148,8 +150,16 @@ function Pf-Fix($iss) {
     $fx = $iss.fix
     $cmd = (@($fx.argv) -join " ")
     if ($fx.needs_sudo) {
-        try { [System.Windows.Forms.Clipboard]::SetText("sudo " + $cmd) } catch { }
-        [void][System.Windows.Forms.MessageBox]::Show((L "pf_sudo") + "`n`nsudo " + $cmd, (L "d_title"))
+        # 관리자 작업은 사람이 한다 — 그 명령을 WSL 창으로 띄워 비밀번호만 넣게 한다. 끝나면 「다시 점검」 (2026-12-02)
+        $safe = @($fx.argv | Where-Object { [string]$_ -match '^[A-Za-z0-9_./=:\-]+$' })
+        if ($safe.Count -ne @($fx.argv).Count) {
+            try { [System.Windows.Forms.Clipboard]::SetText("sudo " + $cmd) } catch { }
+            [void][System.Windows.Forms.MessageBox]::Show((L "pf_sudo") + "`n`nsudo " + $cmd, (L "d_title"))
+            return
+        }
+        $inner = "echo 'sudo $cmd'; sudo $cmd; echo; read -r -p 'Enter 로 닫습니다 (런처에서 다시 점검)' _"
+        Start-Process -FilePath "wsl.exe" -ArgumentList "-d $Distro --cd $RepoDir --exec bash -c `"$inner`""
+        [void][System.Windows.Forms.MessageBox]::Show((L "pf_sudo_win") + "`n`nsudo " + $cmd, (L "d_title"))
         return
     }
     if ($fx.long) {

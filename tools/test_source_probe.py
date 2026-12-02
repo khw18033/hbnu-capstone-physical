@@ -33,3 +33,17 @@ def test_push_source_follows_its_sender_process(monkeypatch):
     assert sp.probe_one("cam360", {"cam360": 10001}, {}, None, 0.1)["state"] == "ready"
     monkeypatch.setattr(sp, "_sender_running", lambda script: None)     # /proc 없음(모름) — 막지 않는다
     assert sp.probe_one("cam360", {"cam360": 10001}, {}, None, 0.1)["state"] == "unknown"
+
+
+def test_stale_frames_mean_off_even_if_server_counted_frames(monkeypatch):
+    """데이터 서버가 예전에 장을 받았어도(frames 누적) 마지막 장이 오래되고 기기가 안 닿으면 down"""
+    import tools.source_probe as sp
+    monkeypatch.setattr(sp, "_health", lambda port, t: {"frames": 500, "status": {"video": "받는 중"}})
+    monkeypatch.setattr(sp, "_redis_age", lambda src, r: 120.0)
+    monkeypatch.setattr(sp, "_tcp", lambda h, p, t: False)
+    out = sp.probe_one("robot1", {"robot1": 10003}, {"robot1": "10.0.0.7"}, None, 0.5)
+    assert out["state"] == "down" and "120초" in out["why"]
+    monkeypatch.setattr(sp, "_tcp", lambda h, p, t: True)
+    assert sp.probe_one("robot1", {"robot1": 10003}, {"robot1": "10.0.0.7"}, None, 0.5)["state"] == "ready"
+    monkeypatch.setattr(sp, "_redis_age", lambda src, r: 2.0)
+    assert sp.probe_one("robot1", {"robot1": 10003}, {"robot1": "10.0.0.7"}, None, 0.5)["state"] == "live"

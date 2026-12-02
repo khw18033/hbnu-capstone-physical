@@ -498,7 +498,8 @@ def _check_network(run=None, mtu=None, meminfo="/proc/meminfo"):
             state = st.get("BackendState")
             if state != "Running":
                 out.append(_issue("vpn", "error", "VPN(테일스케일)이 꺼져 있음 (%s)" % state,
-                                  "기기(파이 · 로봇 · 카메라)는 테일넷 주소로 닿습니다. tailscale up 으로 켜세요."))
+                                  "기기(파이 · 로봇 · 카메라)는 테일넷 주소로 닿습니다. tailscale up 으로 켜세요.",
+                                  _fix("vpn", "테일스케일 켜기", ["tailscale", "up"], needs_sudo=True)))
             else:
                 peers = [p for p in (st.get("Peer") or {}).values()]
                 off = [p.get("HostName") for p in peers if not p.get("Online")]
@@ -511,11 +512,15 @@ def _check_network(run=None, mtu=None, meminfo="/proc/meminfo"):
     if t and d and d > t:
         out.append(_issue("mtu_docker", "warn", "도커 MTU(%d)가 VPN MTU(%d)보다 큼" % (d, t),
                           "컨테이너에서 테일넷 기기로 가는 큰 패킷(영상)이 멈출 수 있습니다. /etc/docker/daemon.json 에 "
-                          "\"mtu\": %d 를 넣고 도커를 다시 시작하세요 (sudo)." % min(t, 1280)))
+                          "\"mtu\": %d 를 넣고 도커를 다시 시작하세요 (sudo)." % min(t, 1230),
+                          _fix("mtu_docker", "도커 MTU 를 %d 로 (다른 설정은 그대로, 도커 다시 시작)" % min(t, 1230),
+                               ["bash", "tools/fix_docker_mtu.sh", str(min(t, 1230))], needs_sudo=True)))
     e = mtu("eth0")
     if t and e and e < t:
         out.append(_issue("mtu_eth0", "warn", "WSL eth0 MTU(%d)가 VPN MTU(%d)보다 작음" % (e, t),
-                          "VPN 패킷이 잘게 쪼개져 느려집니다. sudo ip link set eth0 mtu 1500 (또는 .wslconfig 네트워크 설정)."))
+                          "VPN 패킷이 잘게 쪼개져 느려집니다. sudo ip link set eth0 mtu 1500 (또는 .wslconfig 네트워크 설정).",
+                          _fix("mtu_eth0", "eth0 MTU 를 1500 으로", ["ip", "link", "set", "eth0", "mtu", "1500"],
+                               needs_sudo=True)))
     try:
         total = 0
         for line in open(meminfo, encoding="utf-8"):

@@ -188,6 +188,16 @@ def main(argv=None):
     while True:
         for k, mb, keep in redis_step(r, a.budget_mb):
             log("Redis %s %.0f MB → 최근 %d개만 남김" % (k, mb, keep))
+        for f in PID_DIR.glob("*.log"):                  # 실행 창 로그(ds_run.sh)는 20 MB 넘으면 뒤쪽 2 MB 만 남긴다
+            try:
+                if f.stat().st_size > 20e6:
+                    with open(f, "rb") as fh:
+                        fh.seek(-2_000_000, 2)
+                        keep = fh.read()
+                    with open(f, "wb") as fh:
+                        fh.write(keep)
+            except OSError:
+                pass
         for name in nice_step(niced):
             log("CPU 양보: %s 를 낮은 우선순위로 (실시간 처리 먼저)" % name)
         ram, gpu = mem_available_mb(), gpu_free_mb()

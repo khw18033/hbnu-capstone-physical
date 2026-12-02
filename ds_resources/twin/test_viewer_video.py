@@ -19,7 +19,7 @@ class RR:
     def __getattr__(self, k):
         return lambda *a, **kw: (k, a, kw)
 
-    def log(self, path, x):
+    def log(self, path, x, static=False):
         self.logged.append((path, x))
 
     def set_time(self, name, **kw):
@@ -275,3 +275,25 @@ def test_shrink_jpeg_makes_big_frames_small():
     small = V.shrink_jpeg(big, 640)
     assert len(small) < len(big) / 4 and Image.open(io.BytesIO(small)).width == 640
     assert V.shrink_jpeg(b"x" * 10, 640) == b"x" * 10
+
+
+def test_free_port_skips_busy():
+    import socket
+    s = socket.socket(); s.bind(("0.0.0.0", 0)); s.listen(1)
+    busy = s.getsockname()[1]
+    try:
+        assert V.free_port(busy) != busy
+    finally:
+        s.close()
+
+
+def test_top_image_and_uv():
+    import numpy as np
+    xyz = np.array([[0, 0, 0.0], [2, 0, 0.0], [0, -1, 0.0], [1, -0.5, 1.0], [1, -0.5, 3.0]], np.float32)
+    rgb = np.array([[10, 10, 10], [20, 20, 20], [30, 30, 30], [200, 0, 0], [0, 0, 255]], np.uint8)
+    img, t = V.top_image([(xyz, rgb)], clip_z=2.0, res=0.1)
+    assert img is not None and t["h"] >= 10 and t["w"] >= 5
+    u, v = V.top_uv([1, -0.5, 0], t)
+    assert tuple(img[int(v), int(u)]) == (200, 0, 0)          # 천장 아래 가장 높은 점의 색 (3 m 점은 잘림)
+    u0, v0 = V.top_uv([t["x_max"], t["y_max"], 0], t)
+    assert (u0, v0) == (0.0, 0.0)                               # x 최대(정면)가 위, y 최대가 왼쪽

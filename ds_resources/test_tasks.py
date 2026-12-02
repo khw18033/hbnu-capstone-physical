@@ -244,3 +244,37 @@ def test_cli_survives_and_reads_back(tdir):
     tasks.cancel(r2["id"])
     kinds = json.loads(_cli("kinds", "--json", env=env).stdout)
     assert {k["kind"] for k in kinds} >= {"fetch_models", "cluster_join", "preview_test", "source_test", "docker_build"}
+
+
+def test_run_windows_listed_with_log(tmp_path, monkeypatch):
+    import os
+    from ds_resources import tasks as T
+    monkeypatch.setattr(T, "RUN_DIR", tmp_path)
+    (tmp_path / "ds_twin.pid").write_text("%d\tpython -m ds_resources.twin run" % os.getpid())
+    (tmp_path / "ds_twin.log").write_text("바닥 정합\n\x1b[31mERROR\x1b[0m 무엇\n")
+    (tmp_path / "ds_gone.pid").write_text("999999\tx")
+    rows = T.run_windows(10)
+    assert [r["id"] for r in rows] == ["run:ds_twin"]
+    assert rows[0]["title"].endswith("디지털 트윈 지도") and rows[0]["status"] == "running"
+    assert rows[0]["log_tail"].splitlines()[-1] == "ERROR 무엇"
+    assert T.tail("run:ds_twin", 1) == "ERROR 무엇"
+
+
+def test_scan_errors_current_and_resolved():
+    from ds_resources import tasks as T
+    lines = ["시작", "Traceback (most recent call last):", '  File "a.py", line 1', "RuntimeError: 포트 사용 중",
+             ] + ["정상 %d" % i for i in range(20)] + ["로봇 위치 특정 오류: CUDA error"]
+    errs = T.scan_errors(lines)
+    assert [e["text"] for e in errs] == ["RuntimeError: 포트 사용 중", "로봇 위치 특정 오류: CUDA error"]
+    assert [e["state"] for e in errs] == ["resolved", "current"]
+    assert T.scan_errors(["끝남 (코드 1)"], ended_rc=1)[-1]["state"] == "current"
+    assert T.scan_errors(["WARN 무엇이 실패", "끝남 (코드 0)"]) == []
+
+
+def test_ended_window_listed(tmp_path, monkeypatch):
+    from ds_resources import tasks as T
+    monkeypatch.setattr(T, "RUN_DIR", tmp_path)
+    (tmp_path / "ds_twin.log").write_text("바닥 정합\nRuntimeError: 무엇\n끝남 (코드 1)\n")
+    rows = T.run_windows(10)
+    assert rows and rows[0]["status"] == "failed" and rows[0]["error_state"] == "current"
+    assert rows[0]["log_marks"][-1]["state"] == "current"

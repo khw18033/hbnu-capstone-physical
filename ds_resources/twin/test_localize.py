@@ -69,3 +69,11 @@ def test_yaw_and_camera_defaults(tmp_path):
     assert lz.robot_camera("ep-001", tmp_path)["hfov_deg"] == 67.0
     # 실제 설정: 바닥 로봇은 카메라 높이를 가진다 — 위치 특정이 바닥 제약 PnP 로 높이를 고정한다
     assert lz.robot_camera("ep-001")["height_m"] == 0.12 and lz.robot_camera("robot1")["height_m"] == 0.3
+
+
+def test_frame_age_from_header():
+    import json
+    from ds_resources.twin import localize as lz
+    h = json.dumps({"ts_ms": 1000_000.0})
+    assert abs(lz.frame_age_s(h, now=1060.0) - 60.0) < 1e-6
+    assert lz.frame_age_s(None) is None and lz.frame_age_s("x") is None

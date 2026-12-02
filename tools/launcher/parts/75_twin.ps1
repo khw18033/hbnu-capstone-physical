@@ -51,7 +51,10 @@ function Hook-TwinStart($cfg) {
     $py = $PyWsl
     if (($also.Count -or $pairs.Count) -and (Test-Path (Nav-Win "/.venvs/match/bin/python"))) { $py = "./.venvs/match/bin/python" }
     Start-WslWindow "ds_twin" ((L "twin_win") -f ($fixed -join ", ")) ("$py $a")
-    if (Twin-Web -and -not $env:DS_LAUNCHER_SELFTEST) { Twin-OpenWeb }
+    if (Twin-Web -and -not $env:DS_LAUNCHER_SELFTEST) {
+        [void](Invoke-Wsl @("rm", "-f", "/tmp/ds_launcher/twin_web_url"))   # 지난 실행의 주소를 쓰지 않게
+        Twin-OpenWeb
+    }
 }
 function Twin-Web {
     # 3D 창을 어디에 띄우나: 환경변수 DS_TWIN_VIEWER > launcher.local.json 의 twinViewer — "web"(기본, Windows 브라우저) | "window"(WSLg 창)
@@ -63,7 +66,15 @@ function Twin-OpenWeb {
     # 브라우저는 3D 창이 뜬 뒤에 연다 — 러너가 바닥을 맞추고 3D 창을 띄우기까지 몇 초 걸린다
     $t = New-Object System.Windows.Forms.Timer
     $t.Interval = 12000
-    $t.Add_Tick({ param($s, $e) $s.Stop(); $s.Dispose(); Start-Process $TwinWebUrl })
+    $t.Add_Tick({
+        param($s, $e)
+        $s.Stop(); $s.Dispose()
+        # 3D 창이 실제로 연 주소(포트가 막혀 다음 포트로 갔을 수 있다) — 없으면 기본 주소
+        $u = ""
+        try { $u = [string](Invoke-Wsl @("cat", "/tmp/ds_launcher/twin_web_url")) } catch { }
+        if ($u -notmatch '^http://localhost:\d+/\?url=') { $u = $TwinWebUrl }
+        Start-Process $u.Trim()
+    })
     $t.Start()
 }
 $TwinWebUrl = "http://localhost:9090/?url=rerun%2Bhttp://127.0.0.1:9877/proxy"

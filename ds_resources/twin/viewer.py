@@ -134,11 +134,13 @@ def _log_sources(rr, state):
                                                    labels=["", "", "%s (%s)" % (src, s.get("provider") or "")]))
 
 
-def _log_blocks(rr, state, keys, reset, clip_z=0.0, stride=1):
+def _log_blocks(rr, state, keys, reset, clip_z=0.0, stride=1, static=False):
+    """static=True 면 기록(시간 축)을 남기지 않고 최신 지도만 둔다 — 8초마다 수십만 점이 시간 축에 쌓여 브라우저가
+    느려졌다 (2026-12-02). 시간 축으로 지도를 되돌려 보려면 3D 창 --keep-history"""
     if reset:
         # 새 지도(snapshot)는 지도 점만 새로 — 예전에는 map 전체를 지워 시야 · 로봇 · 사각지대 · Wi-Fi 가 지도를 새로 지을
         # 때마다(360 융합은 몇 초마다) 사라지고, 시야 안 영상이 사각뿔 없이 남아 오류가 났다 (2026-12-02)
-        rr.log("map/cloud", rr.Clear(recursive=True))
+        rr.log("map/cloud", rr.Clear(recursive=True), static=static)
     radius = state.voxel_m * 0.45
     for src, key in keys:
         xyz, rgb = state.blocks[(src, key)]
@@ -147,7 +149,8 @@ def _log_blocks(rr, state, keys, reset, clip_z=0.0, stride=1):
             xyz, rgb = xyz[keep], rgb[keep]
         if stride > 1:                                 # 보여 줄 점 수 상한 — 지도 자체는 그대로, 그리는 것만 솎는다
             xyz, rgb = xyz[::stride], rgb[::stride]
-        rr.log("map/cloud/%s/%d_%d_%d" % ((src,) + tuple(key)), rr.Points3D(xyz, colors=rgb, radii=radius * (1.0 + 0.3 * (stride > 1))))
+        rr.log("map/cloud/%s/%d_%d_%d" % ((src,) + tuple(key)), rr.Points3D(xyz, colors=rgb, radii=radius * (1.0 + 0.3 * (stride > 1))),
+               static=static)
 
 
 ROBOT_COLORS = [[255, 140, 0], [0, 190, 255], [255, 60, 160], [120, 220, 60]]
@@ -239,6 +242,47 @@ def clean_labels(labels, merge_m=LABEL_MERGE_M, max_per_source=LABEL_MAX, min_co
     return out
 
 
+#: 위에서 본 지도(2D) — 처음 완성된 지도로 한 번 그린 그림과 그 좌표 (2026-12-02 사용자: 2D, 실시간 아님, 탐지 이름만 실시간)
+TOP = {"done": False, "x_max": 0.0, "y_max": 0.0, "res": 0.05, "w": 0, "h": 0}
+TOP_RES_M = 0.05
+
+
+def top_image(blocks, clip_z=2.0, res=TOP_RES_M, max_side=1600):
+    """지도 블록들 → 위에서 본 그림 (H, W, 3) uint8 과 좌표 {x_max, y_max, res, w, h}.
+    화면 위가 x(정면), 오른쪽이 −y. 칸마다 천장 자르기 아래에서 가장 높은 점의 색 (없으면 어두운 배경)"""
+    xs, cs = [], []
+    for xyz, rgb in blocks:
+        if len(xyz):
+            xs.append(np.asarray(xyz, np.float32))
+            cs.append(np.asarray(rgb, np.uint8))
+    if not xs:
+        return None, None
+    xyz, rgb = np.concatenate(xs), np.concatenate(cs)
+    if clip_z and clip_z > 0:
+        keep = xyz[:, 2] < clip_z
+        xyz, rgb = xyz[keep], rgb[keep]
+    if not len(xyz):
+        return None, None
+    lo, hi = np.percentile(xyz[:, :2], 0.5, axis=0), np.percentile(xyz[:, :2], 99.5, axis=0)   # 먼 잡음 점은 뺀다
+    res = max(res, float(max(hi - lo)) / max_side)
+    w = int((hi[1] - lo[1]) / res) + 1
+    h = int((hi[0] - lo[0]) / res) + 1
+    col = ((hi[1] - xyz[:, 1]) / res).astype(np.int64)
+    row = ((hi[0] - xyz[:, 0]) / res).astype(np.int64)
+    ok = (col >= 0) & (col < w) & (row >= 0) & (row < h)
+    col, row, z, rgb = col[ok], row[ok], xyz[ok, 2], rgb[ok]
+    order = np.argsort(z)                                  # 높은 점이 나중에 칠해져 위에 남는다
+    img = np.full((h, w, 3), 24, np.uint8)
+    img[row[order], col[order]] = rgb[order]
+    return img, {"x_max": float(hi[0]), "y_max": float(hi[1]), "res": res, "w": w, "h": h}
+
+
+def top_uv(xyz, top=None):
+    """지도 좌표 → 위에서 본 그림의 (u, v) 화소"""
+    t = top or TOP
+    return [(t["y_max"] - float(xyz[1])) / t["res"], (t["x_max"] - float(xyz[0])) / t["res"]]
+
+
 def class_key(name):
     """탐지 이름 → 엔티티 경로 한 칸 (공백 · / 는 _ 로). 왼쪽 패널 map/labels/<클래스> 로 클래스마다 켜고 끈다"""
     k = "".join(ch if (ch.isalnum() or ch in "-_.") else "_" for ch in str(name or "object").strip())
@@ -267,10 +311,15 @@ def _log_labels(rr, msg, colors, opts=None, shown=None):
     for src, xs in by.items():
         for x in xs:
             groups.setdefault((class_key(x.get("name")), src), []).append(x)
+    if TOP["done"]:
+        rr.log("top/labels", rr.Clear(recursive=True))
     for (cls, src), xs in sorted(groups.items()):
         c = _color(colors, "label:" + src)
         rr.log("map/labels/%s/%s" % (cls, src), rr.Points3D([x["xyz"] for x in xs], colors=[c] * len(xs), radii=0.06,
                                                            labels=["%s (%s)" % (x["name"], src) for x in xs]))
+        if TOP["done"]:                                    # 위에서 본 지도에는 탐지 이름만 실시간으로
+            rr.log("top/labels/%s/%s" % (cls, src), rr.Points2D([top_uv(x["xyz"]) for x in xs], colors=[c] * len(xs),
+                                                                radii=4.0, labels=[str(x["name"]) for x in xs]))
 
 
 def _log_tracks(rr, tracks, colors):
@@ -385,8 +434,9 @@ class FrameFetcher:
     """views 의 frame_url(소스 최신 JPEG) 을 소스마다 every 초에 한 번만 받아, 풀지 않고 EncodedImage 로 남긴다:
     video/<src> (「소스 영상」 탭 · --layout 옆 칸) 에만 남긴다 — 지도 위에는 시야 범위만. 받기 실패는 무시"""
 
-    def __init__(self, rr, every=1.0, timeout=2.0, opener=None, max_width=640):
+    def __init__(self, rr, every=1.0, timeout=2.0, opener=None, max_width=640, history=False):
         self.rr, self.every, self.timeout = rr, float(every), float(timeout)
+        self.history = bool(history)
         self.max_width = int(max_width or 0)
         self.opener = opener or urllib.request.urlopen
         self.urls: dict[str, tuple[str, bool]] = {}         # src → (url, 원근 사각뿔 있나)
@@ -430,7 +480,7 @@ class FrameFetcher:
             except Exception:
                 pass
             img = rr.EncodedImage(contents=shrink_jpeg(jpeg, self.max_width), media_type="image/jpeg")
-            rr.log("video/%s" % src, img)                 # 실시간 영상은 「소스 영상」 탭(또는 --layout 옆 칸)에만 —
+            rr.log("video/%s" % src, img, static=not self.history)   # 실시간 화면은 최신 장만 (시간 축에 쌓지 않음)                 # 실시간 영상은 「소스 영상」 탭(또는 --layout 옆 칸)에만 —
             # 지도 위에는 시야 범위(사각뿔, 360 은 원)만 그린다 (2026-12-02 사용자: 영상은 다른 탭으로)
             self.seen.add(src)
             n += 1
@@ -466,8 +516,7 @@ def build_blueprint(rrb, hide=(), video=False, layout=False, spin=0.0, sources=(
     main = view3d
     if top:                                                # 위에서 본 지도 — 지도 · 소스 위치 · 시야를 2D 처럼
         tkw = {k: v for k, v in kw.items() if k != "eye_controls"}
-        topv = rrb.Spatial3DView(origin="/", contents=["map/**"], name="위에서 본 지도",
-                                 eye_controls=rrb.EyeControls3D(**TOP_EYE), **tkw)
+        topv = rrb.Spatial2DView(origin="top", name="위에서 본 지도")   # 처음 완성된 지도 그림 + 실시간 탐지 이름
         main = rrb.Horizontal(view3d, topv, column_shares=[1, 1]) if not layout else rrb.Vertical(view3d, topv, row_shares=[6, 4])
     view3d = main
     if layout:
@@ -618,6 +667,23 @@ def _is_wsl():
         return False
 
 
+WEB_URL_FILE = "/tmp/ds_launcher/twin_web_url"
+
+
+def free_port(port, tries=10):
+    """port 부터 빈 포트 (못 찾으면 port 그대로)"""
+    import socket
+    for p in range(int(port), int(port) + tries):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)   # 방금 닫은 포트(TIME_WAIT)는 빈 것으로
+            try:
+                s.bind(("0.0.0.0", p))
+                return p
+            except OSError:
+                continue
+    return int(port)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m ds_resources.twin.viewer")
     ap.add_argument("--stream", default="twin_stream:zoneA")
@@ -625,7 +691,7 @@ def main(argv=None):
     ap.add_argument("--web", action="store_true", help="창 대신 웹 뷰어")
     ap.add_argument("--web-port", type=int, default=9090)
     ap.add_argument("--grpc-port", type=int, default=9877, help="--web: 데이터를 내주는 gRPC 포트 (창 rerun 앱의 9876 과 다르게)")
-    ap.add_argument("--server-memory", default="2GiB", help="--web: gRPC 서버가 쥐는 최대 메모리 (넘으면 오래된 것부터 버림)")
+    ap.add_argument("--server-memory", default="512MiB", help="--web: gRPC 서버가 쥐는 최대 메모리 (넘으면 오래된 것부터 버림)")
     ap.add_argument("--save", help=".rrd 파일로도 남긴다")
     ap.add_argument("--once", action="store_true", help="지금 스트림에 있는 것만 그리고 끝")
     ap.add_argument("--idle-exit", type=float, default=0, help="이 초 동안 새 메시지가 없으면 끝 (0 = 계속)")
@@ -646,6 +712,10 @@ def main(argv=None):
     ap.add_argument("--no-top", action="store_true", help="위에서 본 지도 칸을 빼다 (기본은 넣는다)")
     ap.add_argument("--top", action="store_true",
                     help="위에서 본 지도 칸을 더한다 — 지도 · 소스 위치(카메라 · 로봇) · 시야 · 사각지대를 2D 처럼 (x 정면이 위)")
+    ap.add_argument("--top-after", type=float, default=20.0,
+                    help="위에서 본 지도(2D)를 지도가 들어오고 이 초 뒤 한 번 그린다 (그 뒤로는 탐지 이름만 실시간)")
+    ap.add_argument("--keep-history", action="store_true",
+                    help="지도 점 · 카메라 화면도 시간 축에 남긴다 (되돌려 보기 가능, 대신 오래 켜 두면 느려진다)")
     ap.add_argument("--map-every", type=float, default=8.0,
                     help="지도 점을 다시 그리는 간격(초) — 지도는 느려도 되고, 카메라 화면 · 로봇 · 탐지는 바로 그린다")
     ap.add_argument("--max-points", type=int, default=300000, help="그릴 지도 점 수 상한 (0 = 전부). 넘으면 고르게 솎는다")
@@ -673,9 +743,18 @@ def main(argv=None):
     if a.web:
         # Windows 브라우저로 본다 — 브라우저가 GPU 로 그려 WSLg 소프트웨어 렌더러보다 훨씬 빠르고 커서도 사라지지 않는다.
         # gRPC 포트는 창(rerun 앱, 9876)과 겹치지 않게 따로. 실시간이 먼저 오게 newest_first (2026-12-02)
-        uri = rr.serve_grpc(grpc_port=a.grpc_port, newest_first=True, server_memory_limit=a.server_memory)
-        rr.serve_web_viewer(web_port=a.web_port, open_browser=False, connect_to=uri)
-        print("웹 뷰어: http://localhost:%d/?url=%s" % (a.web_port, uri.replace("+", "%2B")), flush=True)
+        # 포트가 이미 쓰이면(남은 창 등) 다음 빈 포트로 — 9090 이 막혀 3D 화면이 안 뜨던 일 (2026-12-02)
+        gport, wport = free_port(a.grpc_port), free_port(a.web_port)
+        uri = rr.serve_grpc(grpc_port=gport, newest_first=True, server_memory_limit=a.server_memory)
+        rr.serve_web_viewer(web_port=wport, open_browser=False, connect_to=uri)
+        url = "http://localhost:%d/?url=%s" % (wport, uri.replace("+", "%2B"))
+        print("웹 뷰어: %s" % url, flush=True)
+        try:                                               # 런처가 이 주소를 읽어 브라우저를 연다 (부품 75_twin)
+            os.makedirs(WEB_URL_FILE.rsplit("/", 1)[0], exist_ok=True)
+            with open(WEB_URL_FILE, "w", encoding="utf-8") as fh:
+                fh.write(url)
+        except OSError:
+            pass
     if a.save:
         rr.save(a.save)
     show = {OVERLAY_ALIAS.get(h.strip(), h.strip()) for h in a.show.split(",") if h.strip()}
@@ -701,7 +780,8 @@ def main(argv=None):
     send_layout()
     label_opts = {"merge_m": a.label_merge_m, "max_per_source": a.label_max, "min_conf": a.label_min_conf}
     view_shown = set()
-    frames = FrameFetcher(rr, a.frame_every, max_width=a.frame_max_width).start() if a.frame_every > 0 else None
+    frames = FrameFetcher(rr, a.frame_every, max_width=a.frame_max_width,
+                          history=a.keep_history).start() if a.frame_every > 0 else None
     layout_srcs = set()
     rr.log("map", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
     _floor_grid(rr)
@@ -770,8 +850,17 @@ def main(argv=None):
             if stride != mapq["stride"]:                          # 솎는 비율이 바뀌면 전부 다시
                 mapq["reset"], mapq["stride"] = True, stride
             _log_blocks(rr, state, list(state.blocks) if mapq["reset"] else [k for k in mapq["keys"] if k in state.blocks],
-                        mapq["reset"], a.clip_z, stride)
+                        mapq["reset"], a.clip_z, stride, static=not a.keep_history)
             mapq["reset"], mapq["keys"] = False, set()
+            if not TOP["done"]:                                   # 위에서 본 지도 — 지도가 들어오고 --top-after 초 뒤 한 번
+                mapq.setdefault("first", time.time())
+                if time.time() - mapq["first"] >= a.top_after and n >= 20000:
+                    img, t = top_image(state.blocks.values(), a.clip_z)
+                    if img is not None:
+                        TOP.update(t, done=True)
+                        rr.log("top/map", rr.Image(img), static=True)
+                        print("위에서 본 지도: %dx%d 화소 (%.0f cm/화소) — 이후 탐지 이름만 실시간" % (t["w"], t["h"], t["res"] * 100),
+                              flush=True)
         if a.reveal and reveal["t0"] is None and state.n_points():         # 지도가 처음 들어왔다 — 차례로 켜기 시작
             reveal["t0"] = time.time()
         if a.reveal and reveal["t0"] is not None:

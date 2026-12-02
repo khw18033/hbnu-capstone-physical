@@ -10,10 +10,14 @@ name="$1"; shift
 dir=/tmp/ds_launcher
 mkdir -p "$dir"
 rm -f "$dir/$name.stopped"
+# 창 출력은 로그 파일에도 남긴다 — 런처 작업 탭이 읽는다 (2026-12-02). 파이썬은 줄마다 바로 내보내게
+log="$dir/$name.log"
+: > "$log"
+export PYTHONUNBUFFERED=1
 if [ -n "${DS_RUN_STDIN:-}" ]; then
-    setsid "$@" <&0 &                     # 입력을 받는 창(예: VLM 질문 입력) — 창의 키보드 입력을 넘긴다
+    setsid "$@" <&0 > >(tee -a "$log") 2>&1 &   # 입력을 받는 창(예: VLM 질문 입력) — 창의 키보드 입력을 넘긴다
 else
-    setsid "$@" &
+    setsid "$@" > >(tee -a "$log") 2>&1 &
 fi
 pid=$!
 printf '%s\t%s\n' "$pid" "$*" > "$dir/$name.pid"
@@ -28,8 +32,10 @@ rc=$?
 if [ "$(cut -f1 "$dir/$name.pid" 2>/dev/null)" = "$pid" ]; then rm -f "$dir/$name.pid"; fi
 if [ -f "$dir/$name.stopped" ]; then
     rm -f "$dir/$name.stopped"
+    echo "런처가 끔" >> "$log"
     exit 0
 fi
+echo "끝남 (코드 $rc)" >> "$log"             # 작업 탭이 끝난 창과 그 결과를 보인다
 echo
 echo "끝남 (코드 $rc)"
 read -n1 -rsp '아무 키나 누르면 창이 닫힙니다'

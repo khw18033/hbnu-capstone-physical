@@ -57,6 +57,9 @@ $Str["tasks_empty"]      = @{ ko = "아직 작업이 없습니다.`n모델 받�
 $Str["tasks_log"]        = @{ ko = "로그 · {0}"; en = "Log · {0}" }
 $Str["tasks_log_none"]   = @{ ko = "로그 — 위에서 작업을 고르면 마지막 줄들이 2초마다 새로 보입니다"; en = "Log — pick a task above to follow its last lines (every 2 s)" }
 $Str["tasks_log_empty"]  = @{ ko = "(아직 출력 없음)"; en = "(no output yet)" }
+$Str["tasks_err_now"]    = @{ ko = "오류"; en = "Error" }
+$Str["tasks_err_old"]    = @{ ko = "해결"; en = "Resolved" }
+$Str["tasks_err_tip"]    = @{ ko = "오류 (빨강: 지금, 회색: 해결)"; en = "Errors (red: now, grey: resolved)" }
 $Str["tasks_rc"]         = @{ ko = "종료 코드 {0}"; en = "exit code {0}" }
 $Str["tasks_unread"]     = @{ ko = "작업 목록을 못 읽음 — WSL · venv 를 확인하세요"; en = "Could not read the task list — check WSL and the venv" }
 $Str["tasks_reading"]    = @{ ko = "목록을 읽는 중"; en = "Reading the list" }
@@ -250,8 +253,22 @@ function Tasks-Render($rows) {
         $pg = $it.SubItems.Add((Tasks-ProgText $x))
         if ($x.status -eq "failed") { $pg.ForeColor = $Theme.err_fg }
         elseif ($x.status -in @("queued", "running", "cancelled", "done")) { $pg.ForeColor = $Theme.muted }
+        # 실행 창 로그의 오류 — 지금 오류는 빨강 「오류」, 지나간(해결된) 오류만 있으면 회색 「해결」 (2026-12-02)
+        $est = $(if ($null -ne $x.PSObject.Properties["error_state"]) { [string]$x.error_state } else { "" })
+        if ($est -eq "current") {
+            $it.Text = $it.Text + " · " + (L "tasks_err_now")
+            $it.ForeColor = $Theme.err_fg; $it.BackColor = $Theme.err_bg
+            $it.SubItems[1].ForeColor = $Theme.err_fg
+        } elseif ($est -eq "resolved") {
+            $it.Text = $it.Text + " · " + (L "tasks_err_old")
+        }
         $tail = [string]$x.log_tail
-        $it.ToolTipText = (Tasks-Title $x) + $(if ($tail) { "`n" + $tail } else { "" })
+        $etip = ""
+        if ($null -ne $x.PSObject.Properties["errors"] -and @($x.errors).Count) {
+            $etip = "`n" + (L "tasks_err_tip") + "`n" + ((@($x.errors) | ForEach-Object {
+                "[" + $(if ($_.state -eq "current") { L "tasks_err_now" } else { L "tasks_err_old" }) + "] " + [string]$_.text }) -join "`n")
+        }
+        $it.ToolTipText = (Tasks-Title $x) + $etip + $(if ($tail) { "`n" + $tail } else { "" })
         [void]$ui.list.Items.Add($it)
         if ($sel -and [string]$x.id -eq $sel) { $it.Selected = $true; $it.Focused = $true }
     }
@@ -311,9 +328,26 @@ function Tasks-ShowLog {
     $log = $(if ($null -ne $x.PSObject.Properties["log"]) { [string]$x.log } else { [string]$x.log_tail })
     if (-not $log) { $log = (L "tasks_log_empty") }
     $log = ($log -replace "`r?`n", "`r`n")
-    if ($ui.logBox.Text -ne $log) {
+    $marks = $(if ($null -ne $x.PSObject.Properties["log_marks"]) { @($x.log_marks) } else { @() })
+    $key = $log + "|" + ((@($marks) | ForEach-Object { "{0}{1}" -f $_.line, $_.state }) -join ",")
+    if ($script:TasksLogKey -ne $key) {
+        $script:TasksLogKey = $key
         $ui.logBox.Text = $log
+        foreach ($mk in $marks) {                       # 오류 줄 칠하기 — 지금 오류 빨강 굵게, 해결된 오류 회색
+            $i = [int]$mk.line
+            if ($i -lt 0 -or $i -ge $ui.logBox.Lines.Count) { continue }
+            $st = $ui.logBox.GetFirstCharIndexFromLine($i)
+            if ($st -lt 0) { continue }
+            $ui.logBox.Select($st, $ui.logBox.Lines[$i].Length)
+            if ($mk.state -eq "current") {
+                $ui.logBox.SelectionColor = $Theme.err_fg
+                $ui.logBox.SelectionFont = New-Object System.Drawing.Font("Consolas", 9, [System.Drawing.FontStyle]::Bold)
+            } else {
+                $ui.logBox.SelectionColor = [System.Drawing.Color]::Gray
+            }
+        }
         $ui.logBox.SelectionStart = $ui.logBox.TextLength
+        $ui.logBox.SelectionLength = 0
         $ui.logBox.ScrollToCaret()
     }
 }
@@ -501,7 +535,7 @@ function Hook-TasksPanel($parent, [bool]$readNow = $true) {
     $logBar.Maximum = 100
     $logBar.MarqueeAnimationSpeed = 40
     $logBar.Visible = $false
-    $logBox = New-Object System.Windows.Forms.TextBox
+    $logBox = New-Object System.Windows.Forms.RichTextBox   # 오류 줄을 색으로 (지금 빨강, 해결 회색)
     $logBox.Multiline = $true
     $logBox.ReadOnly = $true
     $logBox.WordWrap = $false

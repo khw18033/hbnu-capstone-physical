@@ -946,6 +946,18 @@ function Hook-BuilderPanel($page) {
     # 언어를 바꾸면 제목 글이 바뀐다 — 그때 그림도 다시 (본문 Apply-Language 를 고치지 않으려고)
     $ui.title.Add_TextChanged({ if ($null -ne $script:BdModel) { Bd-Render } })
     $tabs.Add_SelectedIndexChanged({ if ($tabs.SelectedTab -eq $script:BdPage) { Bd-Enter } })
+    # 실행 중에 빌더 탭을 보고 있으면 15초마다 실제 배치를 다시 읽는다 — 파드가 올라가거나 노드가 빠져 옮겨지는 것을
+    # 탭을 다시 열지 않아도 보이게 (2026-12-02). 읽기는 약 1초(cli status)
+    if (-not $env:DS_LAUNCHER_SELFTEST) {
+        $script:BdTimer = New-Object System.Windows.Forms.Timer
+        $script:BdTimer.Interval = 15000
+        $script:BdTimer.Add_Tick({
+            if ($script:Running -and $tabs.SelectedTab -eq $script:BdPage -and -not $script:Busy) {
+                try { Bd-LiveRead; Bd-Render } catch { }
+            }
+        })
+        $script:BdTimer.Start()
+    }
     Bd-Detail
 }
 

@@ -24,6 +24,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 FRESH_S = 5.0                      # 이 안의 장이 있으면 live
+STALE_S = 15.0                     # 데이터 서버가 받는 소스인데 마지막 장이 이보다 오래되면 끊긴 것으로 본다
 
 
 #: 소스마다 영상이 나오는 창구 (server_stream_multi_source 머리말과 같다)
@@ -109,12 +110,33 @@ def _sender_running(script):
 def probe_one(src, ports, hosts, r, timeout):
     out = {"source": src, "state": "unknown", "why": "", "port": ports.get(src)}
     h = _health(ports[src], timeout) if src in ports else None
+    age = _redis_age(src, r)
     if h:
         out["frames"] = h.get("frames")
-        out["state"] = "live" if (h.get("frames") or 0) > 0 else "ready"
         out["why"] = str((h.get("status") or {}).get("video") or "데이터 서버가 받는 중")
+        if not (h.get("frames") or 0):
+            out["state"] = "ready"
+            return out
+        # frames 는 누적이라 기기가 실행 중간에 꺼져도 live 로 남았다 — 마지막 장의 나이로 가른다 (2026-12-02)
+        if age is None or age <= STALE_S:
+            out["state"] = "live"
+            return out
+        out["age_s"] = round(age, 1)
+        host, cam = hosts.get(src), CAM_PORT.get(src)
+        if host and cam:
+            if _tcp(host, cam, timeout):
+                out["state"], out["why"] = "ready", "기기는 닿지만 영상이 %d초째 없음 (%s:%d)" % (age, host, cam)
+            else:
+                out["state"], out["why"] = "down", "꺼짐 — 영상 %d초째 없음, %s:%d 에 닿지 않음" % (age, host, cam)
+            return out
+        if src in PUSH_SENDER:
+            script, how = PUSH_SENDER[src]
+            running = _sender_running(script)
+            if running is False:
+                out["state"], out["why"] = "down", "꺼짐 — 영상 %d초째 없음, 보내는 쪽이 멈춤 (%s을 다시 켜세요)" % (age, how)
+                return out
+        out["state"], out["why"] = "ready", "영상이 %d초째 없음" % age
         return out
-    age = _redis_age(src, r)
     if age is not None and age <= FRESH_S:
         out["state"] = "live"
         out["why"] = "최근 장 %.1f초 전" % age

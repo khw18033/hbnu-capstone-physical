@@ -59,7 +59,7 @@ def test_ceiling_is_clipped_in_the_window_only():
     got = []
 
     class RR:
-        def log(self, path, x):
+        def log(self, path, x, static=False):
             got.append(x)
 
         def Points3D(self, xyz, colors=None, radii=None):

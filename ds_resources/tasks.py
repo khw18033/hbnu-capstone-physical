@@ -284,8 +284,166 @@ def _group_alive(pgid):
         return False
 
 
+#: 런처 실행 창(tools/ds_run.sh 이름표) — 작업 탭에 「실행 창」 줄로 함께 보인다 (2026-12-02).
+#: 이름표 /tmp/ds_launcher/<이름>.pid, 로그 /tmp/ds_launcher/<이름>.log (ds_run.sh 가 창 출력을 같이 적는다)
+RUN_DIR = Path("/tmp/ds_launcher")
+RUN_TITLES = {"ds_server": ("데이터 서버", "Data server"), "ds_vision_orch": ("인지 오케스트레이터", "Perception orchestrator"),
+              "ds_twin": ("디지털 트윈 지도", "Digital twin map"), "ds_vlm": ("상황 분석(VLM)", "Scene analysis (VLM)"),
+              "ds_vlm_prompt": ("VLM 질문 입력", "VLM prompt"), "ds_slice": ("360 슬라이스", "360 slice"),
+              "ds_guard": ("자원 지킴이", "Resource guard"), "ds_cam360": ("360 카메라", "360 camera")}
+
+
+def _run_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+ERR_RE = re.compile(r"(Traceback \(most recent|^\S*(Error|Exception)\b.*:|\bERROR\b|오류|실패|끝남 \(코드 [1-9])")
+ERR_SKIP_RE = re.compile(r"(오류 없음|실패 0|WARN)")
+RESOLVE_LINES = 15       # 오류 뒤에 정상 줄이 이만큼 이어지면 「해결」로 본다
+ENDED_KEEP_S = 12 * 3600  # 끝난 실행 창은 이만큼 목록에 남긴다
+
+
+def scan_errors(lines, ended_rc=None):
+    """로그 줄들 → [{line, text, state: current|resolved}]. Traceback 묶음은 마지막 예외 줄 하나로.
+    오류 뒤에 정상 줄이 RESOLVE_LINES 넘게 이어지면 resolved, 아니면 current. 0 이 아닌 코드로 끝났으면 마지막 오류는 current"""
+    errs = []
+    in_tb = False
+    for i, ln in enumerate(lines):
+        t = ln.strip()
+        if not t:
+            continue
+        if t.startswith("Traceback (most recent"):
+            in_tb = True
+            continue
+        if in_tb:
+            if ln[:1] in (" ", "\t") or t.startswith(("File ", "^", "~", "...")):
+                continue
+            in_tb = False
+            errs.append({"line": i, "text": t[:200]})
+            continue
+        if ERR_RE.search(t) and not ERR_SKIP_RE.search(t):
+            errs.append({"line": i, "text": t[:200]})
+    n = len(lines)
+    for k, e in enumerate(errs):
+        nxt = errs[k + 1]["line"] if k + 1 < len(errs) else n
+        normal = sum(1 for ln in lines[e["line"] + 1:nxt] if ln.strip())
+        e["state"] = "resolved" if (k + 1 < len(errs) or normal > RESOLVE_LINES) else "current"
+    if ended_rc not in (None, 0) and errs:
+        errs[-1]["state"] = "current"
+    return errs
+
+
+def _read_log(p, max_bytes=2_000_000):
+    try:
+        with open(p, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            data = f.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    data = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", data)
+    return [ln.split("\r")[-1] for ln in data.replace("\r\n", "\n").split("\n")]
+
+
+def _log_view(p, tail_n, ended_rc=None):
+    """→ (꼬리 글, 꼬리 안의 오류 표시 [{line, state}], 전체 오류 요약 [{text, state}], 오류 상태)"""
+    lines = _read_log(p)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    errs = scan_errors(lines, ended_rc)
+    start = max(0, len(lines) - tail_n) if tail_n > 0 else len(lines)
+    marks = [{"line": e["line"] - start, "state": e["state"]} for e in errs if e["line"] >= start]
+    state = "current" if any(e["state"] == "current" for e in errs) else ("resolved" if errs else None)
+    return "\n".join(lines[start:]), marks, [{"text": e["text"], "state": e["state"]} for e in errs[-8:]], state
+
+
+def run_windows(tail_n=TAIL_LIST, now=None):
+    """런처 실행 창 → 작업 목록 꼴 [{id: run:<이름>, kind: run, status, log_tail, errors, error_state, log_marks …}].
+    도는 창은 running, 끝난 창(로그만 남음, ENDED_KEEP_S 안)은 done 또는 failed"""
+    out = []
+    if not RUN_DIR.is_dir():
+        return out
+    now = time.time() if now is None else now
+    alive = set()
+    for f in sorted(RUN_DIR.glob("*.pid")):
+        name = f.stem
+        try:
+            pid = int(f.read_text(encoding="utf-8").split("\t", 1)[0])
+        except (OSError, ValueError):
+            continue
+        if not _run_alive(pid):
+            continue
+        alive.add(name)
+        ko, en = RUN_TITLES.get(name, RUN_TITLES.get(name.rsplit("_", 1)[0], (name, name)))
+        if name.startswith("ds_vision_") and name != "ds_vision_orch":
+            ko, en = "인지 추론 (%s)" % name, "Perception (%s)" % name
+        started = None
+        try:
+            started = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(f.stat().st_mtime))
+        except OSError:
+            pass
+        text, marks, errs, est = _log_view(RUN_DIR / ("%s.log" % name), tail_n)
+        out.append({"id": "run:" + name, "kind": "run", "title": "실행 창 · " + ko, "title_en": "Run · " + en,
+                    "status": "running", "progress": None, "created": started, "started": started, "ended": None,
+                    "rc": None, "note": "런처 실행과 함께 뜬 창 — 끄기는 「취소」 또는 런처 정지", "args": {"pid": pid},
+                    "log_tail": text, "log_marks": marks, "errors": errs, "error_state": est})
+    for lg in sorted(RUN_DIR.glob("*.log")):                 # 끝난 창 — 로그 마지막 「끝남 (코드 N)」 · 「런처가 끔」
+        name = lg.stem
+        if name in alive:
+            continue
+        try:
+            mt = lg.stat().st_mtime
+        except OSError:
+            continue
+        if now - mt > ENDED_KEEP_S:
+            continue
+        lines = [ln for ln in _read_log(lg, 4096) if ln.strip()]
+        rc = None
+        for ln in reversed(lines[-5:]):
+            m = re.search(r"끝남 \(코드 (\d+)\)", ln)
+            if m:
+                rc = int(m.group(1))
+                break
+            if "런처가 끔" in ln:
+                rc = 0
+                break
+        if rc is None:
+            continue                                         # 끝맺음 줄이 없다 — 예전 창이거나 아직 쓰는 중
+        ko, en = RUN_TITLES.get(name, RUN_TITLES.get(name.rsplit("_", 1)[0], (name, name)))
+        text, marks, errs, est = _log_view(lg, tail_n, ended_rc=rc)
+        ended = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(mt))
+        out.append({"id": "run:" + name, "kind": "run", "title": "실행 창 · " + ko, "title_en": "Run · " + en,
+                    "status": "failed" if rc else "done", "progress": None, "created": ended, "started": ended,
+                    "ended": ended, "rc": rc, "note": "끝난 실행 창", "args": {}, "log_tail": text, "log_marks": marks,
+                    "errors": errs, "error_state": est})
+    return out
+
+
+def _tail_file(p, n):
+    try:
+        with open(p, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 64 * 1024))
+            data = f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    data = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", data)       # 색 코드
+    lines = [ln.split("\r")[-1] for ln in data.replace("\r\n", "\n").split("\n")]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines[-n:]) if n > 0 else ""
+
+
 def tail(tid, n=TAIL_LOG):
     """log.txt 의 마지막 n 줄 (진행률 줄은 뺀다)."""
+    if str(tid).startswith("run:"):
+        return _log_view(RUN_DIR / ("%s.log" % str(tid)[4:]), n)[0]
     p = _dir(tid) / "log.txt"
     try:
         with open(p, "rb") as f:
@@ -482,7 +640,14 @@ def list_tasks(tail_n=TAIL_LIST):
 
 
 def cancel(tid):
-    """끄기 → 기록. 이미 끝났으면 그대로."""
+    """끄기 → 기록. 이미 끝났으면 그대로. run:<이름> 은 런처 실행 창 — tools/ds_stop.sh 로 끈다"""
+    if str(tid).startswith("run:"):
+        name = str(tid)[4:]
+        if not re.match(r"^[A-Za-z0-9_\-]+$", name):
+            raise KeyError(tid)
+        subprocess.run([str(Path(__file__).resolve().parents[1] / "tools" / "ds_stop.sh"), name],
+                       capture_output=True, timeout=60)
+        return {"id": tid, "kind": "run", "status": "cancelled", "title": name, "log_tail": ""}
     rec = _read(tid)
     if rec is None:
         raise KeyError(tid)
@@ -592,11 +757,16 @@ def main(argv=None):
             _out({"ok": True, "id": rec["id"], "title": rec["title"]})
             return 0
         if a.cmd == "list":
-            rows = list_tasks(a.tail)
+            rows = run_windows(a.tail) + list_tasks(a.tail)
             if a.log:
                 for r in rows:
                     if r["id"] == a.log:
-                        r["log"] = tail(r["id"], a.log_tail)
+                        if str(r["id"]).startswith("run:"):     # 실행 창 — 긴 꼬리에 맞춘 오류 줄 표시도 함께
+                            rc = r.get("rc")
+                            r["log"], r["log_marks"], _e, _s = _log_view(RUN_DIR / ("%s.log" % r["id"][4:]), a.log_tail,
+                                                                       ended_rc=rc)
+                        else:
+                            r["log"] = tail(r["id"], a.log_tail)
             if a.out:
                 out = Path(a.out)
                 out.parent.mkdir(parents=True, exist_ok=True)
@@ -611,7 +781,7 @@ def main(argv=None):
                     print("%-24s %-10s%s  %s" % (r["id"], r["status"], pr, r["title"]))
             return 0
         if a.cmd == "log":
-            if _read(a.id) is None:
+            if _read(a.id) is None and not str(a.id).startswith("run:"):
                 raise KeyError(a.id)
             sys.stdout.write(tail(a.id, a.tail) + "\n")
             return 0

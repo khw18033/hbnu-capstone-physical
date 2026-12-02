@@ -122,8 +122,29 @@ def views_of(prov, frame):
     return out
 
 
-def fetch_jpeg(url, timeout=3.0):
+FRAME_STALE_S = 10.0    # 데이터 서버 /frame 의 장이 이보다 오래되면 쓰지 않는다
+
+
+class StaleFrame(ValueError):
+    """소스가 꺼져 데이터 서버가 마지막 장만 계속 돌려준다"""
+
+
+def frame_age_s(meta_header, now=None):
+    """X-Frame-Meta 헤더(JSON) → 장의 나이(초) 또는 None"""
+    try:
+        ts = json.loads(meta_header or "{}").get("ts_ms")
+        return None if ts is None else (time.time() if now is None else now) - float(ts) / 1000.0
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def fetch_jpeg(url, timeout=3.0, max_age_s=FRAME_STALE_S):
+    """최근 장 → bgr. 소스가 꺼지면 데이터 서버는 마지막 장을 계속 주므로, 장 시각(X-Frame-Meta)이 max_age_s 보다
+    오래되면 StaleFrame — 꺼진 로봇의 옛 장으로 위치를 계속 「찾던」 일을 막는다 (2026-12-02)"""
     with urllib.request.urlopen(url, timeout=timeout) as r:   # noqa: S310 — 이 기기 데이터 서버 주소만 준다
+        age = frame_age_s(r.headers.get("X-Frame-Meta"))
+        if max_age_s and age is not None and age > max_age_s:
+            raise StaleFrame("영상 끊김 (마지막 장 %d초 전)" % age)
         data = r.read()
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
@@ -246,6 +267,9 @@ class RobotLocalizer:
         for name, url in self.robots.items():
             try:
                 bgr = self.fetch(url)
+            except StaleFrame as e:
+                self.stats[name]["last_why"] = str(e)
+                continue
             except Exception as e:  # noqa: BLE001 — 그 로봇 영상이 아직 없을 수 있다
                 self.stats[name]["last_why"] = "영상 없음 (%s)" % type(e).__name__
                 continue
