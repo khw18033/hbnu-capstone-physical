@@ -159,8 +159,8 @@ def test_blueprint_video_layout_and_hide():
     assert h[0] == "Horizontal" and h[2]["column_shares"] == [7, 3]
     side = h[1][1]
     origins = [x[2]["origin"] for x in side[1]]
-    assert origins == ["video/cam360", "video/rs", "hud", "hud", "scene"]
-    assert [x[0] for x in side[1]][-3:] == ["TimeSeriesView", "TextDocumentView", "TextDocumentView"]
+    assert origins == ["video/cam360", "video/rs", "hud", "hud", "scene", "wifi_status"]
+    assert [x[0] for x in side[1]][-4:] == ["TimeSeriesView", "TextDocumentView", "TextDocumentView", "TextDocumentView"]
 
 
 def test_reset_clears_only_cloud_and_defaults_keep_positions():
@@ -192,12 +192,12 @@ def test_blueprint_video_side_without_layout():
     assert h[0] == "Horizontal" and h[1][0][0] == "Spatial3DView" and h[2]["column_shares"] == [7, 3]
     side = h[1][1]
     assert side[0] == "Vertical" and side[2]["name"] == "카메라 화면"
-    assert [x[2]["origin"] for x in side[1]] == ["video/cam360", "video/rs"]
+    assert [x[2]["origin"] for x in side[1]] == ["video/cam360", "video/rs", "wifi_status"]   # 카메라 화면 아래 Wi-Fi 글
 
 
 def test_class_key_and_default_hide():
     assert V.class_key("office chair") == "office_chair" and V.class_key("a/b") == "a_b" and V.class_key("") == "object"
-    assert "views" in V.DEFAULT_HIDE and V.OVERLAY_ALIAS["robots"] == "position"
+    assert {"views", "wifi", "wifi_heat"} <= set(V.DEFAULT_HIDE) and V.OVERLAY_ALIAS["robots"] == "position"
 
 
 
@@ -295,3 +295,47 @@ def test_top_image_and_uv():
     assert tuple(img[int(v), int(u)]) == (200, 0, 0)          # 천장 아래 가장 높은 점의 색 (3 m 점은 잘림)
     u0, v0 = V.top_uv([t["x_max"], t["y_max"], 0], t)
     assert (u0, v0) == (0.0, 0.0)                               # x 최대(정면)가 위, y 최대가 왼쪽
+
+
+
+def test_wifi_prediction_status_and_warning_outline():
+    """측정이 퍼져 있으면 예측 · 경고 테두리, 강하기만 하면 글만 (지도에 칠하지 않음)"""
+    from ds_resources.twin import viewer_wifi as W
+    import math
+    W.HEAT.clear()
+    ap = (0.0, 0.0)
+    for x in range(0, 9):                                       # AP 에서 멀어질수록 약해지는 측정 (n=3)
+        for y in (0, 2):
+            d = max(0.3, math.hypot(x - ap[0], y - ap[1]))
+            W.heat_add((x, y), -50 - 30 * math.log10(d))          # 8 m 에서 약 -77 dBm
+    cells = W.heat_cells()
+    f = W.predict(cells)
+    assert f is not None and f["fit_db"] < 3.0
+    text, weak, mid = W.status(f, cells)
+    assert weak > 0 and text.startswith("Wi-Fi 약한 구역")
+    rr = RR()
+    W.draw_prediction(rr)
+    paths = rr.paths()
+    assert "wifi_status" in paths and "map/wifi_warn/weak" in paths and "map/wifi_warn/weak/hatch" in paths
+    W.HEAT.clear()
+    for x in range(0, 3):                                       # 모두 강함 → 경고 없음, 글은 양호
+        W.heat_add((x, 0), -45)
+        W.heat_add((x, 1.5), -47)
+    f2 = W.predict(W.heat_cells())
+    t2, w2, m2 = W.status(f2, W.heat_cells())
+    assert t2.startswith("Wi-Fi 양호") and w2 == 0 and m2 == 0
+    rr2 = RR()
+    W.draw_prediction(rr2)
+    assert not [p for p in rr2.paths() if p.startswith("map/wifi_warn/")]
+    W.HEAT.clear()
+
+
+def test_wifi_status_and_warning_visible_by_default():
+    """Wi-Fi 글(wifi_status)과 약한 구역 경고(map/wifi_warn)는 처음부터 보인다 — 막대 · 전체 덮개만 처음엔 끔"""
+    assert "wifi_warn" not in V.DEFAULT_HIDE and "wifi_warn" not in V.REVEAL_ORDER
+    bp = V.build_blueprint(RR(), hide=list(V.DEFAULT_HIDE), sources={"cam360"})
+    view3d = bp[1][0][1][0]
+    hidden = set((view3d[2].get("overrides") or {}).keys())
+    assert "map/wifi_warn" not in hidden and {"map/wifi", "map/wifi_heat"} <= hidden
+    side = bp[1][0][1][1]
+    assert "wifi_status" in [x[2]["origin"] for x in side[1]]

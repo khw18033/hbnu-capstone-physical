@@ -159,12 +159,13 @@ ROBOT_COLORS = [[255, 140, 0], [0, 190, 255], [255, 60, 160], [120, 220, 60]]
 #: 3D 창에서 따로 켜고 끄는 표시 종류 — 왼쪽 패널의 map/<종류> 눈 아이콘, 또는 --hide 로 처음부터 숨김
 OVERLAYS = {"cloud": "지도 점", "position": "소스 위치(고정 카메라 · 로봇)", "views": "소스 시야", "labels": "탐지 이름",
             "scene": "상황 설명", "grid": "바닥 격자", "tracks": "추적 궤적",
-            "coverage": "바닥 칸(커버리지)", "zones": "구역", "wifi": "Wi-Fi 신호", "wifi_heat": "Wi-Fi 신호 지도"}
+            "coverage": "바닥 칸(커버리지)", "zones": "구역", "wifi": "Wi-Fi 신호", "wifi_heat": "Wi-Fi 신호 지도",
+            "wifi_warn": "Wi-Fi 약한 구역"}
 #: 영상(video/<src>) · hud 는 map 밖 최상위 경로라 OVERLAYS(map/<종류>) 로 숨기지 않는다 — --layout 의 다른 칸에 나온다
 #: 예전 이름 → 지금 이름 (--hide 와 런처 설정 twinViewerArgs 호환)
 OVERLAY_ALIAS = {"cameras": "position", "robots": "position"}
 #: 처음부터 숨기는 표시 — 시야 사각뿔은 왼쪽 패널 map/views 눈 아이콘으로 켠다 (2026-12-02 사용자). --show views 로 처음부터 켬
-DEFAULT_HIDE = ("views",)
+DEFAULT_HIDE = ("views", "wifi", "wifi_heat")   # Wi-Fi 신호도 처음엔 끔 — 블루프린트 map/wifi · map/wifi_heat 눈 아이콘으로 켠다 (2026-12-02)
 VIDEO_HIDE = ()            # --video 에서 처음에 숨기는 표시 — 소스 위치(카메라 축)도 기본으로 보인다 (2026-12-02)
 VIEW_DIST_M = 2.0       # 시야 사각뿔 길이 (m)
 LABEL_MERGE_M = 0.5     # 같은 소스 · 같은 이름이 이 거리 안이면 하나로
@@ -525,14 +526,17 @@ def build_blueprint(rrb, hide=(), video=False, layout=False, spin=0.0, sources=(
                [rrb.Spatial2DView(origin="video", name="video")]
         side = rrb.Vertical(*vids, rrb.TimeSeriesView(origin="hud", name="hud"),
                             rrb.TextDocumentView(origin="hud", name="hud 표"),
-                            rrb.TextDocumentView(origin="scene", name="상황 분석(VLM)"))
+                            rrb.TextDocumentView(origin="scene", name="상황 분석(VLM)"),
+                            rrb.TextDocumentView(origin="wifi_status", name="Wi-Fi"))
         body = rrb.Horizontal(view3d, side, column_shares=[7, 3])
     else:
         body = view3d
         srcs = sorted(sources)
         if srcs:                                           # 실시간 카메라 화면은 지도 옆 칸으로 (지도 위에는 시야 범위만)
             body = rrb.Horizontal(body, rrb.Vertical(*[rrb.Spatial2DView(origin="video/%s" % s, name=s) for s in srcs],
-                                                     name="카메라 화면"), column_shares=[7, 3])
+                                                     rrb.TextDocumentView(origin="wifi_status", name="Wi-Fi"),
+                                                     name="카메라 화면", row_shares=[4] * len(srcs) + [1]),
+                                  column_shares=[7, 3])
     extra = [] if video else [rrb.TimePanel(state="expanded")]   # 아래 시간 칸 — ⏸ 로 지금 상태에서 멈춤, ▶ 로 실시간
     return rrb.Blueprint(body, *extra, collapse_panels=bool(video))
 
@@ -823,7 +827,9 @@ def main(argv=None):
                 if kind in DRAWERS:                            # coverage · zones — 다른 파일의 log 로
                     if kind == "wifi":                         # Wi-Fi 기기 자리 — 지금 아는 소스 위치로 채운다 (3D 창에서만)
                         try:
-                            importlib.import_module(DRAWERS["wifi"]).KNOWN = known_positions(state)
+                            _w = importlib.import_module(DRAWERS["wifi"])
+                            _w.KNOWN = known_positions(state)
+                            _w.TOP = TOP                             # 위에서 본 2D 지도 좌표 (경고 테두리)
                         except Exception:  # noqa: BLE001
                             pass
                     _dispatch(rr, msg)
