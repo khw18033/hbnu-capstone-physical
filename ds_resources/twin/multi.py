@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 from collections import deque
 from pathlib import Path
@@ -27,6 +28,97 @@ REPO = Path(__file__).resolve().parents[2]
 LIVE_FPS = 3.0
 FUSE_FRAMES = 5
 MIN_FRAC = 0.3
+
+
+LEVEL_MIN_PAIRS = 12      # 바닥 먼저 맞추기: 3D 짝이 이만큼 넘어야
+LEVEL_INLIER_M = 0.15     # 수평 위치가 이 안으로 맞는 짝을 인라이어로
+LEVEL_Z_M = 0.30          # 높이도 이 안이어야 (같은 물체의 같은 곳)
+
+
+def level_T(parts):
+    """깊이 카메라 자기 점으로 바닥 평면 → T_level (rig → 바닥이 z=0 · z 가 위인 좌표, 수평 방향은 임의) 또는 None.
+    RealSense 는 바닥을 실측하므로 높이 · 숙임 · 옆 기울기가 cm 단위로 정확하다 (360 지도 축척 오차와 무관)"""
+    from ds_resources.twin import geometry
+    from ds_resources.twin.runner import fit_floor
+    rig = [geometry.transform(np.asarray(T), p) for p, _, T in parts if len(p)]
+    if not rig:
+        return None
+    try:
+        T, n, d, ratio = fit_floor(rig, geometry.UP_HINT_OPTICAL, 4.0)
+    except Exception:  # noqa: BLE001
+        return None
+    return None if ratio < 0.05 else np.asarray(T, float)
+
+
+def rigid2d(a, b):
+    """수평 짝 a → b (N,2) 최소제곱 회전 + 이동 → (yaw 라디안, t (2,))"""
+    ca, cb = a.mean(0), b.mean(0)
+    H = (a - ca).T @ (b - cb)
+    yaw = math.atan2(H[0, 1] - H[1, 0], H[0, 0] + H[1, 1])
+    R = np.array([[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]])
+    return yaw, cb - R @ ca
+
+
+def level_place(pairs_lev, pairs_map, iters=300, rng=None):
+    """바닥에 맞춘 깊이 점(pairs_lev) ↔ 지도 점(pairs_map) 3D 짝 → (yaw, t, 인라이어 수, 수평 오차 m) 또는 None.
+    높이 · 기울기는 이미 바닥으로 정했으니 수평 위치와 방향만 RANSAC 으로 푼다"""
+    a = np.asarray(pairs_lev, float)
+    b = np.asarray(pairs_map, float)
+    if len(a) < LEVEL_MIN_PAIRS:
+        return None
+    rng = rng or np.random.default_rng(0)
+    zok = np.abs(a[:, 2] - b[:, 2]) < LEVEL_Z_M
+    best = None
+    for _ in range(iters):
+        i, j = rng.choice(len(a), 2, replace=False)
+        if np.linalg.norm(a[i, :2] - a[j, :2]) < 0.3:
+            continue
+        yaw, t = rigid2d(a[[i, j], :2], b[[i, j], :2])
+        R = np.array([[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]])
+        err = np.linalg.norm(a[:, :2] @ R.T + t - b[:, :2], axis=1)
+        inl = (err < LEVEL_INLIER_M) & zok
+        if best is None or inl.sum() > best.sum():
+            best = inl
+    if best is None or best.sum() < LEVEL_MIN_PAIRS // 2:
+        return None
+    yaw, t = rigid2d(a[best, :2], b[best, :2])
+    R = np.array([[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]])
+    rmse = float(np.sqrt(np.mean(np.sum((a[best, :2] @ R.T + t - b[best, :2]) ** 2, 1))))
+    return yaw, t, int(best.sum()), rmse
+
+
+def level_solve(loc, views, T_level):
+    """깊이 카메라 장들 + 지도 키프레임 → T_map_rig (바닥 먼저, 수평만 특징점) 와 인라이어 · 오차, 또는 None"""
+    from ds_resources.twin import register as rg
+    with loc.lock:
+        kfs = list(loc.kfs)
+    if not kfs:
+        return None
+    A, B = [], []
+    with loc.mlock:
+        M = loc._matcher()
+        for bgr, depth, K, T_rig_cam in views:
+            f = M.extract(bgr)
+            P, ok = rg.lift(M.keypoints(f), depth, K, None, max_rel_spread=0.05, dmin=0.3, dmax=6.0)
+            Tl = T_level @ np.asarray(T_rig_cam)
+            Pl = P @ Tl[:3, :3].T + Tl[:3, 3]
+            for kf in kfs:
+                m, _sc = M.match_idx(f, kf["f"])
+                if len(m) == 0:
+                    continue
+                good = ok[m[:, 0]] & kf["ok"][m[:, 1]]
+                A.append(Pl[m[good, 0]])
+                B.append(kf["P"][m[good, 1]])
+    if not A:
+        return None
+    res = level_place(np.concatenate(A), np.concatenate(B))
+    if res is None:
+        return None
+    yaw, t, n, rmse = res
+    T2 = np.eye(4)
+    T2[:2, :2] = [[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]]
+    T2[:2, 3] = t
+    return T2 @ T_level, n, rmse
 
 
 def median_depth(frames, min_frac=MIN_FRAC):
@@ -117,7 +209,16 @@ class ExtraCamera:
         parts = self.prov.points(fr)
         if self.T is None:
             best = None
-            for bgr, depth, K, T_rig_cam in lz.views_of(self.prov, fr):
+            # 1) 바닥 먼저 — 자기 깊이로 높이 · 기울기, 특징점은 수평 위치 · 방향만 (2026-12-02: 360 지도에 바로 PnP 로
+            #    맞추면 높이 · 기울기가 틀어져 RealSense 바닥이 지도 바닥보다 30~50 cm 위에 놓였다)
+            T_level = level_T(parts)
+            if T_level is not None:
+                got = level_solve(loc, lz.views_of(self.prov, fr), T_level)
+                if got is not None:
+                    T, n_in, rmse = got
+                    best = (n_in, T)
+                    self.level = {"inliers": n_in, "rmse_m": round(rmse, 3)}
+            for bgr, depth, K, T_rig_cam in ([] if best is not None else lz.views_of(self.prov, fr)):
                 res = loc.solve(bgr, K)
                 if isinstance(res, str):
                     continue
@@ -134,9 +235,9 @@ class ExtraCamera:
             if len(near) < NEED_FIXES:                 # 서로 맞지 않는다 — 틀린 짝일 수 있어 더 모은다
                 return 0
             pick = max(near, key=lambda f: f[0])
-            self.T, self.method = pick[1], "feature_match"
+            self.T, self.method = pick[1], ("floor+feature_match" if getattr(self, "level", None) else "feature_match")
             spread = float(max(np.linalg.norm(f[1][:3, 3] - mid) for f in near))
-            tmap.set_source_pose(self.name, self.T, frame="%s/rig" % self.name, method="feature_match",
+            tmap.set_source_pose(self.name, self.T, frame="%s/rig" % self.name, method=self.method,
                                  provider=self.prov.name, ts_ms=fr.get("ts_ms"))
             self.log("%s: 지도에 놓음 (특징점 매칭, 인라이어 %d, 흩어짐 %.2f m) — 틀리면 config/twin_poses.json 으로 준다"
                      % (self.name, pick[0], spread))

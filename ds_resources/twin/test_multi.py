@@ -131,3 +131,19 @@ def test_median_depth_ignores_holes():
     c = np.array([[1.1, 5.0], [2.2, 0.0]], np.float32)
     m = multi.median_depth([a, b, c], min_frac=0.5)
     assert abs(m[0, 0] - 1.1) < 1e-6 and m[0, 1] == 0.0 and abs(m[1, 0] - 2.1) < 1e-6
+
+
+def test_level_place_recovers_yaw_and_shift():
+    """바닥에 맞춘 깊이 점 ↔ 지도 점 짝에서 수평 위치 · 방향만 푼다 (틀린 짝이 섞여도)"""
+    import math
+    import numpy as np
+    from ds_resources.twin import multi
+    rng = np.random.default_rng(1)
+    a = np.c_[rng.uniform(-3, 3, (40, 2)), rng.uniform(0, 1.5, 40)]
+    yaw, t = math.radians(30), np.array([1.0, -2.0])
+    R = np.array([[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]])
+    b = np.c_[a[:, :2] @ R.T + t, a[:, 2]]
+    b[:8, :2] += rng.uniform(1, 3, (8, 2))                      # 틀린 짝 8개
+    y, tt, n, rmse = multi.level_place(a, b)
+    assert abs(math.degrees(y) - 30) < 0.5 and np.allclose(tt, t, atol=0.02) and n >= 30 and rmse < 0.02
+    assert multi.level_place(a[:5], b[:5]) is None              # 짝이 모자라면 풀지 않는다
