@@ -3763,6 +3763,10 @@ function Check-Inputs($cfg) {
 function Start-Server($cfg) {
     Start-WslWindow "ds_server" "데이터 스트림" ("./venv/bin/python server_stream_multi_source.py --on {0} --robot-cam {1}" -f ($cfg.onAll -join " "), $cam.SelectedItem)
 }
+function Start-Guard {
+    # 자원 지킴이 (ds_resources/guard.py) — Redis 스트림 덜어 내기, 보조 작업 CPU 양보, 메모리 · GPU 위험 시 VLM → 트윈 차례로 끄기
+    Start-WslWindow "ds_guard" "자원 지킴이" ("{0} -m ds_resources.guard --redis redis://127.0.0.1:6380/0" -f $PyWsl)
+}
 function Start-Slice {
     $a = ""
     $u = $sliceU.Text.Trim()
@@ -3848,7 +3852,7 @@ function Start-Vision($cfg) {
 }
 function Vision-Names { return @(Running-Names | Where-Object { $_ -like "ds_vision_*" -or $_ -like "ds_twin*" -or $_ -like "ds_vlm*" }) }
 function Mine-Names {
-    return @(Running-Names | Where-Object { $_ -eq "ds_server" -or $_ -eq "ds_slice" -or $_ -like "ds_vision_*" -or $_ -like "ds_twin*" -or $_ -like "ds_vlm*" })
+    return @(Running-Names | Where-Object { $_ -eq "ds_server" -or $_ -eq "ds_slice" -or $_ -eq "ds_guard" -or $_ -like "ds_vision_*" -or $_ -like "ds_twin*" -or $_ -like "ds_vlm*" })
 }
 
 function Stop-All {
@@ -3856,7 +3860,7 @@ function Stop-All {
     Save-Settings
     Set-Status (L "s_stopping") $true
     $debounce.Stop()
-    Stop-Windows (@(Vision-Names) + @("ds_slice", "ds_server"))
+    Stop-Windows (@(Vision-Names) + @("ds_slice", "ds_server", "ds_guard"))
 }
 function Start-All {
     $cfg = Current-Config
@@ -3867,6 +3871,7 @@ function Start-All {
     Remove-Item -Path (Join-Path $Here "status_*.json") -ErrorAction SilentlyContinue   # 지난 실행의 반영 결과
     Set-Status (L "s_starting") $true
     Start-Server $cfg
+    Start-Guard
     $waited = 0
     if ($sliceOn.Checked) { Start-Sleep -Seconds $SliceDelay; $waited = $SliceDelay; Start-Slice }
     if ($visOn.Checked) { Start-Sleep -Seconds ([Math]::Max(0, $VisionDelay - $waited)); Start-Vision $cfg }

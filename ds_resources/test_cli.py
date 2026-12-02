@@ -62,3 +62,14 @@ def test_source_ports_match_server_table():
     txt = (Path(__file__).resolve().parents[1] / "server_stream_multi_source.py").read_text(encoding="utf-8")
     block = re.search(r"^SOURCES\s*=\s*\{(.*?)\}", txt, re.S | re.M).group(1)
     assert {k: int(v) for k, v in re.findall(r'"([\w\-]+)"\s*:\s*(\d+)', block)} == settings.SOURCE_PORTS
+
+
+def test_stream_urls_only_models_running_on_that_source():
+    from ds_resources import cli as _cli
+    plan = {"gpu_units": [{"models": ["targeted", "yoloe"], "sources": ["cam360", "robot1"]}]}
+    text = "\n".join(_cli.stream_urls(plan, ["cam360", "robot1"], ports={"cam360": 10001, "robot1": 10003},
+                                      assign={"cam360": ["yoloe"], "robot1": ["targeted"]}))
+    assert "10001/vision?model=yoloe" in text and "10001/vision?model=targeted" not in text
+    assert "10003/vision?model=targeted" in text and "10003/vision?model=yoloe" not in text
+    dm = {"gpu_units": [{"models": ["targeted", "yoloe"], "sources": ["a"], "device_models": {"a": ["yoloe"]}}]}
+    assert "model=targeted" not in "\n".join(_cli.stream_urls(dm, ["a"], ports={"a": 1}))

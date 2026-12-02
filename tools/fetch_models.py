@@ -100,12 +100,55 @@ def hf_file_url(repo, rev, file):
 
 
 # ---------------------------------------------------------------- 해시
+#: 해시 기억 — (경로, 크기, 수정 시각)이 같으면 다시 읽지 않는다. 런처가 켤 때마다 가중치 수 GB 를 다시 해시해
+#: 시작 점검(preflight)이 약 1분 걸렸다 (2026-12-02). 파일이 바뀌면(크기 · 시각) 다시 센다. DS_HASH_CACHE=0 이면 끔
+HASH_CACHE = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "data_stream" / "sha256.json"
+_hash_mem = None
+
+
+def _hash_cache():
+    global _hash_mem
+    if _hash_mem is None:
+        try:
+            import json as _json
+            _hash_mem = _json.loads(HASH_CACHE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            _hash_mem = {}
+    return _hash_mem
+
+
+def _hash_save():
+    try:
+        import json as _json
+        HASH_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = HASH_CACHE.with_suffix(".tmp")
+        tmp.write_text(_json.dumps(_hash_mem or {}), encoding="utf-8")
+        tmp.replace(HASH_CACHE)
+    except OSError:
+        pass
+
+
 def sha256_file(path):
+    use = os.environ.get("DS_HASH_CACHE", "1") != "0"
+    key = sig = None
+    if use:
+        try:
+            st = os.stat(path)
+            key, sig = str(Path(path).resolve()), "%d:%d" % (st.st_size, st.st_mtime_ns)
+            got = _hash_cache().get(key)
+            if got and got[0] == sig:
+                return got[1]
+        except OSError:
+            key = None
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for b in iter(lambda: f.read(CHUNK), b""):
             h.update(b)
-    return h.hexdigest()
+    out = h.hexdigest()
+    if use and key:
+        _hash_cache()[key] = [sig, out]
+        _hash_save()
+    return out
 
 
 def manifest_hash(root, include=None):

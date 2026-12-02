@@ -244,6 +244,9 @@ def run(args, log=print):
             log("위치 특정을 끈다 (로봇 위치 · 둘째 카메라 자동 정합) — %s" % e)
             loc = None
             return
+        except Exception as e:  # noqa: BLE001 — GPU 오류 하나로 지도까지 죽지 않게 (2026-12-02: CUDA unknown error 로 러너가 끝남)
+            log("지도 키프레임을 만들지 못함 (%s) — 다음에 다시" % e)
+            return
         if n and loc.thread is None and loc.robots:
             loc.start()
             log("로봇 위치 특정 시작 (실험): %s · 지도 키프레임 %d" % (", ".join(loc.robots), n))

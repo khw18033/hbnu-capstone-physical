@@ -235,3 +235,43 @@ def test_find_start_pages_backwards():
     r = R()
     assert V.find_start(r, "s", page=5) == "3-0"
     assert all(c == 5 for _m, c in r.calls) and len(r.calls) == 4
+
+
+def test_wifi_known_positions_and_ap_guess():
+    from ds_resources.twin import viewer_wifi as W
+    g = W.ap_guess([([0, 0], 5.0), ([10, 0], 5.0), ([0, 10], 9.0)])
+    assert g is not None and abs(g[0] - 5.0) < 0.6
+    assert W.ap_guess([([0, 0], 2.0)]) is None
+    mid = W.ap_guess([([0, 0], 1.0), ([4, 0], 3.0)])
+    assert abs(mid[0] - 1.0) < 1e-6
+    rr = RR()
+    W.KNOWN = {"robot1": [1.0, 2.0, 0.3], "pi13": [0.0, 0.0, 0.5], "rs": [3.0, 0.0, 1.2]}
+    msg = {"devices": [{"source": s, "signal_dbm": -50, "level": "강", "ap_dist_m": 3.0, "bssid": "aa:bb:cc:**:**:**"}
+                       for s in ("robot1", "pi13", "rs")]}
+    W.log(rr, msg)
+    paths = rr.paths()
+    assert "map/wifi/devices/robot1/device" in paths and "map/wifi/ap_guess/0" in paths
+    W.KNOWN = {}
+
+
+def test_robot_age_turns_grey():
+    V.ROBOT_SEEN.clear()
+    rr = RR()
+    V._log_robot(rr, {"source": "go1", "ts_ms": 1000, "pose": {"xyz": [1, 1, 0.3], "yaw_deg": 0}}, {})
+    rr2 = RR()
+    V.refresh_robot_age(rr2, now=1000 / 1000.0 + 60)
+    pts = [x for p, x in rr2.logged if p == "map/position/go1/position"][0]
+    assert "60초 전" in pts[2]["labels"][0] and pts[2]["colors"][0] == [120, 120, 120]
+    assert V.known_positions()["go1"] == [1.0, 1.0, 0.3]
+    V.ROBOT_SEEN.clear()
+
+
+def test_shrink_jpeg_makes_big_frames_small():
+    import io
+    from PIL import Image
+    im = Image.effect_noise((3840, 1920), 64).convert("RGB")
+    b = io.BytesIO(); im.save(b, "JPEG", quality=95); big = b.getvalue()
+    assert len(big) > 200_000
+    small = V.shrink_jpeg(big, 640)
+    assert len(small) < len(big) / 4 and Image.open(io.BytesIO(small)).width == 640
+    assert V.shrink_jpeg(b"x" * 10, 640) == b"x" * 10

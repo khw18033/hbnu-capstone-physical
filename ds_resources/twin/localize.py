@@ -153,6 +153,9 @@ class RobotLocalizer:
         self.trails = {n: deque(maxlen=300) for n in self.robots}
         self.last_T = {}
         self.lock = threading.Lock()
+        # 특징점 모델(GPU)은 한 번에 한 스레드만 — 로봇 위치 스레드와 지도 키프레임(본 스레드)이 같은 모델을 동시에 돌리다
+        # CUDA error: unknown error 로 러너가 통째로 죽었다 (2026-12-02)
+        self.mlock = threading.RLock()
         self.stop = threading.Event()
         self.thread = None
         self.stats = {n: {"tries": 0, "ok": 0, "last_why": ""} for n in self.robots}
@@ -165,10 +168,11 @@ class RobotLocalizer:
     def set_keyframes(self, views, T_map_rig=None):
         """views = views_of(...) 와 T_map_rig — 또는 [(views, T_map_rig), …] (지도를 이루는 고정 카메라 여럿)"""
         groups = [(views, T_map_rig)] if T_map_rig is not None else list(views)
-        M = self._matcher()
         kfs = []
-        for vs, T_map_rig in groups:
-            kfs += self._kf(M, vs, T_map_rig)
+        with self.mlock:
+            M = self._matcher()
+            for vs, T_map_rig in groups:
+                kfs += self._kf(M, vs, T_map_rig)
         with self.lock:
             self.kfs = kfs
         return len(kfs)
@@ -191,16 +195,17 @@ class RobotLocalizer:
             kfs = list(self.kfs)
         if not kfs:
             return "지도 키프레임 없음"
-        M = self._matcher()
-        fr = M.extract(bgr)
-        kp = M.keypoints(fr)
         scored = []
-        for kf in kfs:
-            m, sc = M.match_idx(fr, kf["f"])
-            if len(m) == 0:
-                continue
-            good = kf["ok"][m[:, 1]]
-            scored.append((int(good.sum()), kp[m[good, 0]], kf["P"][m[good, 1]]))
+        with self.mlock:
+            M = self._matcher()
+            fr = M.extract(bgr)
+            kp = M.keypoints(fr)
+            for kf in kfs:
+                m, sc = M.match_idx(fr, kf["f"])
+                if len(m) == 0:
+                    continue
+                good = kf["ok"][m[:, 1]]
+                scored.append((int(good.sum()), kp[m[good, 0]], kf["P"][m[good, 1]]))
         scored.sort(key=lambda t: -t[0])
         use = [s for s in scored[:self.top_k] if s[0] >= 8]
         if not use:

@@ -12,6 +12,36 @@ PATH = "map/wifi"
 LEVEL_COLORS = {"강": (60, 190, 90), "중": (235, 170, 40), "약": (220, 60, 60), None: (150, 150, 150)}
 AP_COLOR = (120, 120, 255)
 TAG_Z = 2.4             # 신호 막대와 이름표 높이 (벽 위)
+#: 3D 창이 아는 소스 위치 {이름: [x, y, z]} — viewer.py 가 wifi 메시지를 그리기 전에 채운다(고정 카메라 자세, 최근 로봇 위치).
+#: 메시지에 자리(at)가 없는 기기도 이것으로 지도에 놓는다. 스트림 내용은 그대로 두고 3D 창에서만 쓴다 (2026-12-02)
+KNOWN: dict = {}
+DEVICE_COLOR = (90, 200, 255)
+
+
+def ap_guess(points):
+    """[(xy, 거리 m)] — 같은 AP 에 붙은 기기들의 자리와 신호로 잰 거리 → AP 추정 자리 (x, y) 또는 None.
+    셋 이상은 최소제곱 삼변측량, 둘은 두 원이 가장 가까운 점, 하나는 None (그 기기 둘레 고리만). 정확하지 않다"""
+    pts = [(float(p[0]), float(p[1]), float(d)) for p, d in points if d is not None]
+    if len(pts) >= 3:
+        x0, y0, d0 = pts[0]
+        A, b = [], []
+        for x, y, d in pts[1:]:
+            A.append([2 * (x - x0), 2 * (y - y0)])
+            b.append(d0 ** 2 - d ** 2 + x ** 2 - x0 ** 2 + y ** 2 - y0 ** 2)
+        try:
+            import numpy as np
+            sol, *_ = np.linalg.lstsq(np.asarray(A, float), np.asarray(b, float), rcond=None)
+            return float(sol[0]), float(sol[1])
+        except Exception:  # noqa: BLE001
+            return None
+    if len(pts) == 2:
+        (x1, y1, d1), (x2, y2, d2) = pts
+        L = math.hypot(x2 - x1, y2 - y1)
+        if L < 1e-6:
+            return None
+        t = max(0.0, min(1.0, (L + d1 - d2) / (2 * L)))   # 두 원 사이 선분 위, 거리 비율로
+        return x1 + (x2 - x1) * t, y1 + (y2 - y1) * t
+    return None
 
 
 def _ring(c, r, z=0.04, n=48):
@@ -33,8 +63,13 @@ def log(rr, msg):
                                                             labels=["AP %s" % a["name"]]))
         rr.log("%s/aps/%s/pole" % (PATH, a["name"]), rr.LineStrips3D([[[x, y, 0.0], [x, y, z]]], colors=[AP_COLOR],
                                                                      radii=0.01))
+    by_ap = {}                                           # 같은 AP(가린 BSSID · SSID)에 붙은, 자리를 아는 기기들
     for d in msg.get("devices") or []:
         src = d["source"]
+        if not d.get("at") and src in KNOWN:             # 메시지에 자리가 없으면 3D 창이 아는 소스 위치로
+            d = dict(d, at=[round(float(v), 3) for v in KNOWN[src]])
+        if d.get("at") and d.get("ap_dist_m") is not None and (d.get("bssid") or d.get("ssid")):
+            by_ap.setdefault(d.get("bssid") or d.get("ssid"), []).append((d["at"][:2], d["ap_dist_m"]))
         col = LEVEL_COLORS.get(d.get("level"), LEVEL_COLORS[None])
         est = d.get("est") or {}
         base = "%s/devices/%s" % (PATH, src)
@@ -67,9 +102,20 @@ def log(rr, msg):
                 extra.append("AP까지 약 %.1f m" % d["ap_dist_m"])
             rr.log(base + "/info", rr.Points3D([[x, y, top + 0.40]], colors=[col], radii=0.03,
                                                labels=[label_of(d) + (" " + ", ".join(extra) if extra else "")]))
+            rr.log(base + "/device", rr.Points3D([[x, y, max(0.05, z)]], colors=[DEVICE_COLOR], radii=0.09,
+                                                 labels=["Wi-Fi 기기 %s" % src]))     # 바닥 쪽 기기 자리
             if d.get("ap_dist_m") and not est.get("xyz"):    # AP 위치를 모르면 「연결된 AP 는 이 원 어딘가」
                 rr.log(base + "/ap_ring", rr.LineStrips3D([_ring([x, y], float(d["ap_dist_m"]), z=max(0.05, z))],
                                                           colors=[col], radii=0.012,
                                                           labels=["연결된 AP (약 %.1f m 안)" % d["ap_dist_m"]]))
         if d.get("signal_dbm") is not None:
             rr.log("hud/wifi/%s/dbm" % src, rr.Scalars(float(d["signal_dbm"])))
+    if not (msg.get("aps") or []):                       # AP 자리를 모르면 기기들의 신호 거리로 어림 (2 대 이상)
+        for k, (key, pts) in enumerate(sorted(by_ap.items())):
+            g = ap_guess(pts)
+            if g is None:
+                continue
+            rr.log("%s/ap_guess/%d" % (PATH, k), rr.Points3D([[g[0], g[1], TAG_Z]], colors=[AP_COLOR], radii=0.12,
+                                                             labels=["AP 추정 (기기 %d대 신호, 부정확)" % len(pts)]))
+            rr.log("%s/ap_guess/%d/pole" % (PATH, k), rr.LineStrips3D([[[g[0], g[1], 0.0], [g[0], g[1], TAG_Z]]],
+                                                                    colors=[AP_COLOR], radii=0.01))

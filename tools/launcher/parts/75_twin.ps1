@@ -39,17 +39,34 @@ function Hook-TwinStart($cfg) {
     if ($pairs.Count) { $a += " --localize " + ($pairs -join " ") }
     $frames = @($srcs | Where-Object { $NavPorts.ContainsKey($_) } | ForEach-Object { "{0}=http://127.0.0.1:{1}/frame" -f $_, $NavPorts[$_] })
     if ($frames.Count) { $a += " --frames " + ($frames -join " ") }
+    $va = ""
     if (Twin-Video) {
         # 3D 창 인자: 환경변수 DS_TWIN_VIEWER_ARGS > launcher.local.json 의 twinViewerArgs > 기본(영상 모드 · 관제 배치 · 위에서 본 지도 · 차례로 켜기)
-        $va = Pick-Setting "DS_TWIN_VIEWER_ARGS" "twinViewerArgs" { "--video --layout --top --reveal 10 --label-max 6 --label-min-conf 0.4" }
-        $a += " --viewer-args='" + ([string]$va -replace "'", "") + "'"
-    }      # bash -c "…" 안이라 작은따옴표
+        $va = [string](Pick-Setting "DS_TWIN_VIEWER_ARGS" "twinViewerArgs" { "--video --layout --top --reveal 10 --label-max 6 --label-min-conf 0.4" })
+    }
+    if (Twin-Web) { $va = ($va + " --web").Trim() }    # 기본: Windows 브라우저로 (GPU 로 그려 빠르고 커서가 사라지지 않는다)
+    if ($va) { $a += " --viewer-args='" + ($va -replace "'", "") + "'" }      # bash -c "…" 안이라 작은따옴표
     # Wi-Fi 신호(RSSI): 고른 소스 기기마다 연결 정보와 신호를 지도에 (주소가 config/hosts.json 에 있는 기기만, SSH 키로 읽기만)
     $a += " --wifi " + ($srcs -join " ")
     $py = $PyWsl
     if (($also.Count -or $pairs.Count) -and (Test-Path (Nav-Win "/.venvs/match/bin/python"))) { $py = "./.venvs/match/bin/python" }
     Start-WslWindow "ds_twin" ((L "twin_win") -f ($fixed -join ", ")) ("$py $a")
+    if (Twin-Web -and -not $env:DS_LAUNCHER_SELFTEST) { Twin-OpenWeb }
 }
+function Twin-Web {
+    # 3D 창을 어디에 띄우나: 환경변수 DS_TWIN_VIEWER > launcher.local.json 의 twinViewer — "web"(기본, Windows 브라우저) | "window"(WSLg 창)
+    # WSLg 창은 소프트웨어 렌더러라 느리고 마우스 커서가 사라진다 (2026-12-02 실측)
+    $v = [string](Pick-Setting "DS_TWIN_VIEWER" "twinViewer" { "web" })
+    return ($v -ne "window")
+}
+function Twin-OpenWeb {
+    # 브라우저는 3D 창이 뜬 뒤에 연다 — 러너가 바닥을 맞추고 3D 창을 띄우기까지 몇 초 걸린다
+    $t = New-Object System.Windows.Forms.Timer
+    $t.Interval = 12000
+    $t.Add_Tick({ param($s, $e) $s.Stop(); $s.Dispose(); Start-Process $TwinWebUrl })
+    $t.Start()
+}
+$TwinWebUrl = "http://localhost:9090/?url=rerun%2Bhttp://127.0.0.1:9877/proxy"
 function Twin-Video {
     # 환경변수 DS_TWIN_VIDEO > launcher.local.json 의 twinVideo (본문 Pick-Setting 과 같은 차례). 기본 끔
     $v = Pick-Setting "DS_TWIN_VIDEO" "twinVideo" { "" }

@@ -134,7 +134,7 @@ def _log_sources(rr, state):
                                                    labels=["", "", "%s (%s)" % (src, s.get("provider") or "")]))
 
 
-def _log_blocks(rr, state, keys, reset, clip_z=0.0):
+def _log_blocks(rr, state, keys, reset, clip_z=0.0, stride=1):
     if reset:
         # 새 지도(snapshot)는 지도 점만 새로 — 예전에는 map 전체를 지워 시야 · 로봇 · 사각지대 · Wi-Fi 가 지도를 새로 지을
         # 때마다(360 융합은 몇 초마다) 사라지고, 시야 안 영상이 사각뿔 없이 남아 오류가 났다 (2026-12-02)
@@ -145,7 +145,9 @@ def _log_blocks(rr, state, keys, reset, clip_z=0.0):
         if clip_z and clip_z > 0:                      # 천장 자르기 — 블록 안의 점만 거른다(지도 자체는 그대로)
             keep = xyz[:, 2] < clip_z
             xyz, rgb = xyz[keep], rgb[keep]
-        rr.log("map/cloud/%s/%d_%d_%d" % ((src,) + tuple(key)), rr.Points3D(xyz, colors=rgb, radii=radius))
+        if stride > 1:                                 # 보여 줄 점 수 상한 — 지도 자체는 그대로, 그리는 것만 솎는다
+            xyz, rgb = xyz[::stride], rgb[::stride]
+        rr.log("map/cloud/%s/%d_%d_%d" % ((src,) + tuple(key)), rr.Points3D(xyz, colors=rgb, radii=radius * (1.0 + 0.3 * (stride > 1))))
 
 
 ROBOT_COLORS = [[255, 140, 0], [0, 190, 255], [255, 60, 160], [120, 220, 60]]
@@ -163,7 +165,7 @@ DEFAULT_HIDE = ("views",)
 VIDEO_HIDE = ()            # --video 에서 처음에 숨기는 표시 — 소스 위치(카메라 축)도 기본으로 보인다 (2026-12-02)
 VIEW_DIST_M = 2.0       # 시야 사각뿔 길이 (m)
 LABEL_MERGE_M = 0.5     # 같은 소스 · 같은 이름이 이 거리 안이면 하나로
-REVEAL_ORDER = ["wifi", "tracks", "labels", "zones", "scene"]   # --reveal 이 켜는 차례 — 소스 위치(cameras · robots) · 사각지대(coverage)는 처음부터 켬
+REVEAL_ORDER = ["tracks", "labels", "zones", "scene"]   # --reveal 이 켜는 차례 — 소스 위치(cameras · robots) · 사각지대(coverage)는 처음부터 켬
 LABEL_MAX = 12          # 소스마다 탐지 이름 최대 개수
 LABEL_MIN_CONF = 0.25   # 신뢰도(conf)가 있으면 이 값 미만은 숨김
 TRACK_LIFT_M = 0.03     # 궤적 선을 바닥 점에 묻히지 않게 살짝 띄움
@@ -248,6 +250,7 @@ def _log_labels(rr, msg, colors, opts=None, shown=None):
     opts: {"merge_m", "max_per_source", "min_conf"} (clean_labels). 추적 궤적(tracks) · 시야(views)도 함께"""
     by = clean_labels(msg.get("labels"), **(opts or {}))
     rr.log("map/labels", rr.Clear(recursive=True))
+    rr.log("map/labels", rr.Points3D(np.zeros((0, 3))))    # 탐지가 없을 때도 블루프린트에 map/labels 가 보이게
     rr.log("map/scene", rr.Clear(recursive=True))
     _log_views(rr, msg.get("views") or [], colors, shown)
     _log_tracks(rr, msg.get("tracks") or [], colors)
@@ -356,12 +359,35 @@ def _dispatch(rr, msg, t=None):
     return True
 
 
+def shrink_jpeg(jpeg, max_width=640, quality=70):
+    """큰 JPEG 를 가로 max_width 로 줄여 다시 담는다 — 360 한 장이 1.1 MB 라 0.3 초마다 그대로 보내면 3D 창(브라우저)의
+    메모리가 차서 죽었다 (2026-12-02). PIL 의 draft 로 JPEG 를 작게 풀어 빠르다. 못 줄이면 그대로"""
+    if not max_width or len(jpeg) < 200_000:
+        return jpeg
+    try:
+        import io
+        from PIL import Image
+        im = Image.open(io.BytesIO(jpeg))
+        if im.width <= max_width:
+            return jpeg
+        im.draft("RGB", (max_width, int(im.height * max_width / im.width)))
+        im = im.convert("RGB")
+        if im.width > max_width:
+            im = im.resize((max_width, max(1, int(im.height * max_width / im.width))))
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=quality)
+        return out.getvalue()
+    except Exception:  # noqa: BLE001
+        return jpeg
+
+
 class FrameFetcher:
     """views 의 frame_url(소스 최신 JPEG) 을 소스마다 every 초에 한 번만 받아, 풀지 않고 EncodedImage 로 남긴다:
     video/<src> (「소스 영상」 탭 · --layout 옆 칸) 에만 남긴다 — 지도 위에는 시야 범위만. 받기 실패는 무시"""
 
-    def __init__(self, rr, every=1.0, timeout=2.0, opener=None):
+    def __init__(self, rr, every=1.0, timeout=2.0, opener=None, max_width=640):
         self.rr, self.every, self.timeout = rr, float(every), float(timeout)
+        self.max_width = int(max_width or 0)
         self.opener = opener or urllib.request.urlopen
         self.urls: dict[str, tuple[str, bool]] = {}         # src → (url, 원근 사각뿔 있나)
         self.last: dict[str, float] = {}
@@ -403,7 +429,7 @@ class FrameFetcher:
                 rr.set_time("map_time", timestamp=now)
             except Exception:
                 pass
-            img = rr.EncodedImage(contents=jpeg, media_type="image/jpeg")
+            img = rr.EncodedImage(contents=shrink_jpeg(jpeg, self.max_width), media_type="image/jpeg")
             rr.log("video/%s" % src, img)                 # 실시간 영상은 「소스 영상」 탭(또는 --layout 옆 칸)에만 —
             # 지도 위에는 시야 범위(사각뿔, 360 은 원)만 그린다 (2026-12-02 사용자: 영상은 다른 탭으로)
             self.seen.add(src)
@@ -458,7 +484,8 @@ def build_blueprint(rrb, hide=(), video=False, layout=False, spin=0.0, sources=(
         if srcs:                                           # 실시간 카메라 화면은 지도 옆 칸으로 (지도 위에는 시야 범위만)
             body = rrb.Horizontal(body, rrb.Vertical(*[rrb.Spatial2DView(origin="video/%s" % s, name=s) for s in srcs],
                                                      name="카메라 화면"), column_shares=[7, 3])
-    return rrb.Blueprint(body, collapse_panels=bool(video))
+    extra = [] if video else [rrb.TimePanel(state="expanded")]   # 아래 시간 칸 — ⏸ 로 지금 상태에서 멈춤, ▶ 로 실시간
+    return rrb.Blueprint(body, *extra, collapse_panels=bool(video))
 
 
 ROBOT_SCALE = 1.6       # 실제보다 크게 — 지도 점(복셀 2.5 cm)에 묻히지 않게
@@ -494,6 +521,41 @@ def _quat_z(yaw):
     return [0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0)]          # xyzw
 
 
+#: 로봇마다 마지막으로 위치를 찾은 때 — 특징점 매칭은 가끔만 맞아, 오래된 위치를 지금 것처럼 보이지 않게 (2026-12-02)
+ROBOT_SEEN: dict = {}       # 이름 → {"xyz", "ts", "color", "stale"}
+ROBOT_STALE_S = 30.0        # 이보다 오래되면 회색 「마지막 위치 N초 전」
+
+
+def known_positions(state=None):
+    """지금 3D 창이 아는 소스 위치 {이름: [x, y, z]} — 고정 카메라 자세(지도 메시지)와 최근 로봇 위치"""
+    out = {}
+    for src, sv in ((state.sources if state is not None else {}) or {}).items():
+        try:
+            T = matrix_from_pose(sv["T_map_frame"])
+            out[src] = [float(v) for v in T[:3, 3]]
+        except Exception:  # noqa: BLE001
+            continue
+    for name, r in ROBOT_SEEN.items():
+        out[name] = list(r["xyz"])
+    return out
+
+
+def refresh_robot_age(rr, now=None):
+    """로봇 이름표에 마지막 위치의 나이를 붙이고, 오래되면 회색으로 (스트림은 그대로 — 3D 창에서만)"""
+    now = time.time() if now is None else now
+    for name, r in ROBOT_SEEN.items():
+        age = now - r["ts"]
+        stale = age > ROBOT_STALE_S
+        if not stale and not r.get("stale") and age < 5:
+            continue
+        x, y = float(r["xyz"][0]), float(r["xyz"][1])
+        col = [120, 120, 120] if stale else r["color"]
+        label = "로봇 %s (마지막 위치 %d초 전)" % (name, int(age)) if age >= 5 else "로봇 %s" % name
+        rr.log("map/position/%s/position" % name, rr.Points3D([[x, y, BEACON_M + 0.08]], colors=[col], radii=0.14,
+                                                              labels=[label]))
+        r["stale"] = stale
+
+
 def _log_robot(rr, msg, colors):
     """kind "robot_pose" (실험) — 로봇 모형(몸통 · 카메라 · 바퀴 또는 다리) · 표지 기둥과 이름표 · 바닥 고리 ·
     시선(화살표) · 지나온 길(선). 지도 점에 묻히지 않게 크게, 로봇 색으로"""
@@ -505,6 +567,8 @@ def _log_robot(rr, msg, colors):
     c = colors.setdefault(name, ROBOT_COLORS[len(colors) % len(ROBOT_COLORS)])
     yaw = math.radians(float(pose.get("yaw_deg") or 0.0))
     base = "map/position/%s" % name                   # 소스 위치 묶음 — 고정 카메라와 같은 자리 (시야는 map/views 따로)
+    ROBOT_SEEN[name] = {"xyz": [float(v) for v in xyz], "ts": float(msg.get("ts_ms") or time.time() * 1000) / 1000.0,
+                        "color": list(c), "stale": False}
     legged = any(k in name.lower() for k in ("robot1", "go1", "a2", "dog"))
     q = _quat_z(yaw)
     for part, centers, halves, k in robot_model(xyz, yaw, legged):
@@ -560,6 +624,8 @@ def main(argv=None):
     ap.add_argument("--redis", default=os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0"))
     ap.add_argument("--web", action="store_true", help="창 대신 웹 뷰어")
     ap.add_argument("--web-port", type=int, default=9090)
+    ap.add_argument("--grpc-port", type=int, default=9877, help="--web: 데이터를 내주는 gRPC 포트 (창 rerun 앱의 9876 과 다르게)")
+    ap.add_argument("--server-memory", default="2GiB", help="--web: gRPC 서버가 쥐는 최대 메모리 (넘으면 오래된 것부터 버림)")
     ap.add_argument("--save", help=".rrd 파일로도 남긴다")
     ap.add_argument("--once", action="store_true", help="지금 스트림에 있는 것만 그리고 끝")
     ap.add_argument("--idle-exit", type=float, default=0, help="이 초 동안 새 메시지가 없으면 끝 (0 = 계속)")
@@ -577,9 +643,14 @@ def main(argv=None):
     ap.add_argument("--reveal", type=float, default=0.0,
                     help="영상용 — 지도가 들어온 뒤 이 초마다 표시를 하나씩 켠다(시야 → 로봇 → Wi-Fi → 사각지대 → 궤적 → "
                          "탐지 이름 → 구역 → 상황 설명). 0 = 처음부터 모두")
+    ap.add_argument("--no-top", action="store_true", help="위에서 본 지도 칸을 빼다 (기본은 넣는다)")
     ap.add_argument("--top", action="store_true",
                     help="위에서 본 지도 칸을 더한다 — 지도 · 소스 위치(카메라 · 로봇) · 시야 · 사각지대를 2D 처럼 (x 정면이 위)")
-    ap.add_argument("--frame-every", type=float, default=1.0,
+    ap.add_argument("--map-every", type=float, default=8.0,
+                    help="지도 점을 다시 그리는 간격(초) — 지도는 느려도 되고, 카메라 화면 · 로봇 · 탐지는 바로 그린다")
+    ap.add_argument("--max-points", type=int, default=300000, help="그릴 지도 점 수 상한 (0 = 전부). 넘으면 고르게 솎는다")
+    ap.add_argument("--frame-max-width", type=int, default=640, help="카메라 화면을 이 가로로 줄여 보낸다 (0 = 그대로)")
+    ap.add_argument("--frame-every", type=float, default=0.3,
                     help="views 의 frame_url 영상을 소스마다 이 초에 한 번 받는다 (0 = 받지 않음)")
     ap.add_argument("--label-merge-m", type=float, default=LABEL_MERGE_M, help="같은 소스 · 같은 이름을 하나로 묶는 거리(m)")
     ap.add_argument("--label-max", type=int, default=LABEL_MAX, help="소스마다 탐지 이름 최대 개수 (0 = 제한 없음)")
@@ -600,7 +671,9 @@ def main(argv=None):
     _wslg_x11()
     rr.init("ds_twin_%s" % a.stream.split(":")[-1], spawn=not (a.web or a.save))
     if a.web:
-        uri = rr.serve_grpc()
+        # Windows 브라우저로 본다 — 브라우저가 GPU 로 그려 WSLg 소프트웨어 렌더러보다 훨씬 빠르고 커서도 사라지지 않는다.
+        # gRPC 포트는 창(rerun 앱, 9876)과 겹치지 않게 따로. 실시간이 먼저 오게 newest_first (2026-12-02)
+        uri = rr.serve_grpc(grpc_port=a.grpc_port, newest_first=True, server_memory_limit=a.server_memory)
         rr.serve_web_viewer(web_port=a.web_port, open_browser=False, connect_to=uri)
         print("웹 뷰어: http://localhost:%d/?url=%s" % (a.web_port, uri.replace("+", "%2B")), flush=True)
     if a.save:
@@ -622,18 +695,19 @@ def main(argv=None):
 
     def send_layout(sources=()):
         bp = build_blueprint(rrb, list(dict.fromkeys(hide + reveal_hidden())), a.video, a.layout, a.spin, sources,
-                             a.top)
+                             (a.top or not a.no_top))
         if bp is not None:
             rr.send_blueprint(bp)
     send_layout()
     label_opts = {"merge_m": a.label_merge_m, "max_per_source": a.label_max, "min_conf": a.label_min_conf}
     view_shown = set()
-    frames = FrameFetcher(rr, a.frame_every).start() if a.frame_every > 0 else None
+    frames = FrameFetcher(rr, a.frame_every, max_width=a.frame_max_width).start() if a.frame_every > 0 else None
     layout_srcs = set()
     rr.log("map", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
     _floor_grid(rr)
 
     state = MapState()
+    mapq = {"reset": False, "keys": set(), "at": 0.0, "ts": 0.0, "stride": 1}
     robot_colors = {}
     last = find_start(r, a.stream)
     first = True
@@ -667,6 +741,11 @@ def main(argv=None):
                     got += 1
                     continue
                 if kind in DRAWERS:                            # coverage · zones — 다른 파일의 log 로
+                    if kind == "wifi":                         # Wi-Fi 기기 자리 — 지금 아는 소스 위치로 채운다 (3D 창에서만)
+                        try:
+                            importlib.import_module(DRAWERS["wifi"]).KNOWN = known_positions(state)
+                        except Exception:  # noqa: BLE001
+                            pass
                     _dispatch(rr, msg)
                     got += 1
                     continue
@@ -677,11 +756,22 @@ def main(argv=None):
                     got += 1
                     continue
                 keys, reset = state.apply(msg)
-                rr.set_time("seq", sequence=state.seq)
-                rr.set_time("map_time", timestamp=msg.get("ts_ms", 0) / 1000.0)
-                _log_sources(rr, state)
-                _log_blocks(rr, state, list(state.blocks) if reset else keys, reset, a.clip_z)
+                mapq["reset"] = mapq["reset"] or reset          # 지도는 모았다가 --map-every 초마다 한 번만 그린다
+                mapq["keys"].update(keys)
+                mapq["ts"] = msg.get("ts_ms", 0) / 1000.0
                 got += 1
+        if (mapq["reset"] or mapq["keys"]) and time.time() - mapq["at"] >= a.map_every:
+            mapq["at"] = time.time()
+            rr.set_time("seq", sequence=state.seq)
+            rr.set_time("map_time", timestamp=mapq["ts"])
+            _log_sources(rr, state)
+            n = state.n_points()
+            stride = max(1, int(math.ceil(n / float(a.max_points)))) if a.max_points else 1
+            if stride != mapq["stride"]:                          # 솎는 비율이 바뀌면 전부 다시
+                mapq["reset"], mapq["stride"] = True, stride
+            _log_blocks(rr, state, list(state.blocks) if mapq["reset"] else [k for k in mapq["keys"] if k in state.blocks],
+                        mapq["reset"], a.clip_z, stride)
+            mapq["reset"], mapq["keys"] = False, set()
         if a.reveal and reveal["t0"] is None and state.n_points():         # 지도가 처음 들어왔다 — 차례로 켜기 시작
             reveal["t0"] = time.time()
         if a.reveal and reveal["t0"] is not None:
@@ -694,6 +784,7 @@ def main(argv=None):
         if frames is not None and frames.seen - layout_srcs:     # 새 소스 영상 — 2D 칸(옆 칸 또는 「소스 영상」 탭)을 늘린다
             layout_srcs |= frames.seen
             send_layout(layout_srcs)
+        refresh_robot_age(rr)
         if got:
             idle_since = time.time()
             print("seq %d · 점 %d · 블록 %d" % (state.seq, state.n_points(), len(state.blocks)), flush=True)

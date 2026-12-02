@@ -18,6 +18,7 @@
     이 파일을 고치지 않아도 같이 나온다.
   * 가중치가 없어 안 되는 것은 **받는 길**(tools/fetch_models.py)과 **넣는 길**(런처 「가중치」)을 함께 적는다.
 """
+import json
 import os
 import shutil
 import socket
@@ -478,11 +479,66 @@ def _check_simple(mach):
     return out
 
 
+def _mtu(dev):
+    try:
+        return int(Path("/sys/class/net/%s/mtu" % dev).read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _check_network(run=None, mtu=None, meminfo="/proc/meminfo"):
+    """VPN(테일스케일) · MTU · WSL 메모리 — 기기와의 연결이 끊기거나 큰 영상이 멈추는 흔한 까닭 (2026-12-02)"""
+    run = run or _run
+    mtu = mtu or _mtu
+    out = []
+    ts = run(["tailscale", "status", "--json"], timeout=4)
+    if ts is not None:
+        try:
+            st = json.loads(ts)
+            state = st.get("BackendState")
+            if state != "Running":
+                out.append(_issue("vpn", "error", "VPN(테일스케일)이 꺼져 있음 (%s)" % state,
+                                  "기기(파이 · 로봇 · 카메라)는 테일넷 주소로 닿습니다. tailscale up 으로 켜세요."))
+            else:
+                peers = [p for p in (st.get("Peer") or {}).values()]
+                off = [p.get("HostName") for p in peers if not p.get("Online")]
+                if peers and len(off) == len(peers):
+                    out.append(_issue("vpn_peers", "warn", "테일넷 기기가 모두 꺼져 있음",
+                                      "기기 전원 · 네트워크를 확인하세요 (%d대)" % len(peers)))
+        except (ValueError, AttributeError):
+            pass
+    t, d = mtu("tailscale0"), mtu("docker0")
+    if t and d and d > t:
+        out.append(_issue("mtu_docker", "warn", "도커 MTU(%d)가 VPN MTU(%d)보다 큼" % (d, t),
+                          "컨테이너에서 테일넷 기기로 가는 큰 패킷(영상)이 멈출 수 있습니다. /etc/docker/daemon.json 에 "
+                          "\"mtu\": %d 를 넣고 도커를 다시 시작하세요 (sudo)." % min(t, 1280)))
+    e = mtu("eth0")
+    if t and e and e < t:
+        out.append(_issue("mtu_eth0", "warn", "WSL eth0 MTU(%d)가 VPN MTU(%d)보다 작음" % (e, t),
+                          "VPN 패킷이 잘게 쪼개져 느려집니다. sudo ip link set eth0 mtu 1500 (또는 .wslconfig 네트워크 설정)."))
+    try:
+        total = 0
+        for line in open(meminfo, encoding="utf-8"):
+            if line.startswith("MemTotal:"):
+                total = int(line.split()[1]) // 1024
+        if total and total < 15000:
+            out.append(_issue("wsl_memory", "warn", "WSL 메모리 %.1f GB" % (total / 1024.0),
+                              "트윈 · VLM · 인지를 함께 돌리면 모자랍니다. Windows 의 %USERPROFILE%\\.wslconfig 에 "
+                              "[wsl2] memory=24GB 를 넣고 wsl --shutdown 후 다시 여세요."))
+    except OSError:
+        pass
+    if Path("/proc/sys/fs/binfmt_misc").exists() and not any(Path("/proc/sys/fs/binfmt_misc").glob("WSLInterop*")) \
+            and Path("/proc/version").exists() and "microsoft" in Path("/proc/version").read_text().lower():
+        out.append(_issue("wsl_interop", "warn", "WSL 에서 Windows 명령을 못 부름",
+                          "360 카메라 portproxy · 런처 창 띄우기가 실패할 수 있습니다. wsl --shutdown 후 다시 여세요."))
+    return out
+
+
 def issues(mach, rows, wstate):
     """기기 단위로 지금 고칠 것 — [{id, level, title, detail, fix}], 무거운 것(error)부터. 읽기만 한다."""
     out = []
     for check in (lambda: _check_priorityclass(mach), lambda: _check_weights(rows, wstate),
-                  lambda: _check_registry(mach), lambda: _check_simple(mach)):
+                  lambda: _check_registry(mach), lambda: _check_simple(mach), lambda: _check_network()):
         try:
             out.extend(check())
         except Exception as e:  # noqa: BLE001 — 점검 하나가 깨져도 나머지는 낸다

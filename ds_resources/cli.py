@@ -166,7 +166,7 @@ def load_profile(path):
         return None
 
 
-def stream_urls(plan, sources, host="127.0.0.1", ports=None):
+def stream_urls(plan, sources, host="127.0.0.1", ports=None, assign=None):
     """실행 중 볼 수 있는 스트림 주소 줄들 — 소스마다 원본(/stream), 그 소스에 붙은 GPU 모델의 오버레이(/vision?model=),
     한 화면(/). 데이터 서버(런처가 띄운 server_stream_multi_source.py)가 여는 주소다."""
     if ports is None:
@@ -174,9 +174,14 @@ def stream_urls(plan, sources, host="127.0.0.1", ports=None):
         ports = _st.source_ports()
     models = {}
     for u in (plan or {}).get("gpu_units") or []:
+        per = u.get("device_models") or {}
         for s in u.get("sources") or []:
+            # 그 소스에서 실제로 도는 모델만 — 묶음(GPU 단위)의 모델 전부를 적으면 그 소스에 켜지 않은 기능의
+            # 결과 주소까지 나왔다 (2026-12-02). 소스별 매칭(assign) > 묶음의 device_models > 묶음 전체
+            want = (assign or {}).get(s)
+            ms = [m for m in (u.get("models") or []) if m in want] if want is not None else (per.get(s) or u.get("models") or [])
             models.setdefault(s, [])
-            models[s] += [m for m in u.get("models") or [] if m not in models[s]]
+            models[s] += [m for m in ms if m not in models[s]]
     lines = []
     for s in sources:
         port = ports.get(s)
@@ -497,7 +502,7 @@ def main(argv=None):
     log("요청 %s — %s" % (rid, (req.get("mode") or "")))
     print(brief({"plan": req.get("plan") or {}, "mode": req.get("mode"), "basis": "live" if req.get("mode") == "k3s"
                  else "saved", "ok": req.get("mode") == "k3s", "why": ""}) if req.get("plan") else "", flush=True)
-    for line in stream_urls(req.get("plan"), a.sources):
+    for line in stream_urls(req.get("plan"), a.sources, assign=assign):
         log(line)
     code = 0
     try:
@@ -507,7 +512,7 @@ def main(argv=None):
             new = k.replan_if_needed(rid)                # 빠졌던 입력 대기 소스에 영상이 들어옴 → 다시 배치
             if new:
                 log("다시 배치: %s 에서 %s 로" % (rid, new))
-                for line in stream_urls((k.state.data["requests"].get(new) or {}).get("plan"), a.sources):
+                for line in stream_urls((k.state.data["requests"].get(new) or {}).get("plan"), a.sources, assign=assign):
                     log(line)
                 rid = new
                 continue
