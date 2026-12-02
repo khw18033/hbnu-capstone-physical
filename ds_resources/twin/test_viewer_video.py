@@ -159,8 +159,8 @@ def test_blueprint_video_layout_and_hide():
     assert h[0] == "Horizontal" and h[2]["column_shares"] == [7, 3]
     side = h[1][1]
     origins = [x[2]["origin"] for x in side[1]]
-    assert origins == ["video/cam360", "video/rs", "hud", "hud", "scene", "wifi_status"]
-    assert [x[0] for x in side[1]][-4:] == ["TimeSeriesView", "TextDocumentView", "TextDocumentView", "TextDocumentView"]
+    assert origins == ["video/cam360", "video/rs", "hud", "hud", "scene", "changes", "wifi_status"]
+    assert [x[0] for x in side[1]][-5:] == ["TimeSeriesView", "TextDocumentView", "TextDocumentView", "TextDocumentView", "TextDocumentView"]
 
 
 def test_reset_clears_only_cloud_and_defaults_keep_positions():
@@ -192,7 +192,7 @@ def test_blueprint_video_side_without_layout():
     assert h[0] == "Horizontal" and h[1][0][0] == "Spatial3DView" and h[2]["column_shares"] == [7, 3]
     side = h[1][1]
     assert side[0] == "Vertical" and side[2]["name"] == "카메라 화면"
-    assert [x[2]["origin"] for x in side[1]] == ["video/cam360", "video/rs", "wifi_status"]   # 카메라 화면 아래 Wi-Fi 글
+    assert [x[2]["origin"] for x in side[1]] == ["video/cam360", "video/rs", "changes", "wifi_status"]   # 카메라 화면 아래 변화 기록 · Wi-Fi 글
 
 
 def test_class_key_and_default_hide():
@@ -339,3 +339,25 @@ def test_wifi_status_and_warning_visible_by_default():
     assert "map/wifi_warn" not in hidden and {"map/wifi", "map/wifi_heat"} <= hidden
     side = bp[1][0][1][1]
     assert "wifi_status" in [x[2]["origin"] for x in side[1]]
+
+
+def test_objects_drawer_logs_dynamic_states_and_changes():
+    """kind objects — 움직임 층 점, 상태별 물체 표지, 옮겨짐 화살표, 변화 기록 글"""
+    import numpy as np
+    from ds_resources.twin import viewer_objects as vo
+    from ds_resources.twin.core import b64
+    calls = []
+
+    class RR:
+        def __getattr__(self, name):
+            return lambda *a, **k: (name, a, k)
+
+        def log(self, path, x):
+            calls.append(path)
+    P = np.array([[1, 1, 0.5], [1.1, 1, 0.6]], np.float16)
+    msg = {"kind": "objects", "source": "cam360", "dynamic": {"n": 2, "points_b64": b64(P), "colors_b64": b64(np.zeros((2, 3), np.uint8))},
+           "objects": [{"id": 3, "state": "이동 물체", "xy": [1, 1], "cls": "person", "area_m2": 0.2, "evidence": []}],
+           "changes": [{"type": "옮겨짐", "id": 4, "xy": [3, 1], "frm": [1, 1], "evidence": ["깊이 변화"]}]}
+    vo.log(RR(), msg)
+    assert {"map/dynamic/cam360", "map/objects/이동 물체/ring", "map/objects/이동 물체/label", "map/changes", "changes"} <= set(calls)
+    assert "옮겨짐 #4" in vo.LOG[0]

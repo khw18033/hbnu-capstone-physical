@@ -342,6 +342,8 @@ def main(argv=None):
     ap.add_argument("--redis-public", help="파이 파드가 닿는 Redis 주소 (기본: 이 기기 테일넷 주소 :6380)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--poll", type=float, default=3.0)
+    ap.add_argument("--no-pressure", action="store_true",
+                    help="서버 부하 단계(자원 지킴이 ds_pressure)로 배치를 다시 계산하지 않는다")
     a = ap.parse_args(argv)
     if a.cmd == "fix":
         from ds_resources import preflight as pf
@@ -505,10 +507,34 @@ def main(argv=None):
     for line in stream_urls(req.get("plan"), a.sources, assign=assign):
         log(line)
     code = 0
+    from ds_resources import pressure as pr
+    try:
+        import redis as _redis
+        pr_r = _redis.Redis.from_url(a.redis, socket_connect_timeout=2, socket_timeout=3)
+    except Exception:  # noqa: BLE001
+        pr_r = None
+    pr_state = {"applied": 0, "at": 0.0}
     try:
         while not stop["flag"]:
             for e in k.poll():
                 log("%-9s %s" % (e["event"], e["reason"]))
+            # 서버 부하 단계(자원 지킴이가 씀) — 바뀌면 서버에 한도를 걸고 배치를 다시 계산 (배치표가 달라질 때만)
+            if pr_r is not None and not a.no_pressure:
+                ps = pr.read(pr_r)
+                lv = int(ps.get("level") or 0)
+                gap_ok = time.time() - pr_state["at"] >= pr.REPLAN_GAP_S or (lv == 3 and pr_state["applied"] < 3)
+                if lv != pr_state["applied"] and gap_ok:
+                    new, diff = k.replan_for_pressure(rid, lv, ps.get("why") or "")
+                    pr_state["applied"], pr_state["at"] = lv, time.time()
+                    if new:
+                        log("부하 %s (%s) → 다시 배치: %s" % (ps.get("name"), ps.get("why") or "여유 돌아옴", "; ".join(diff)))
+                        for line in stream_urls((k.state.data["requests"].get(new) or {}).get("plan"), a.sources,
+                                                assign=assign):
+                            log(line)
+                        rid = new
+                        continue
+                    log("부하 %s (%s) — 배치를 바꿔도 달라지는 것이 없어 그대로 둔다"
+                        % (ps.get("name"), ps.get("why") or "여유 돌아옴"))
             new = k.replan_if_needed(rid)                # 빠졌던 입력 대기 소스에 영상이 들어옴 → 다시 배치
             if new:
                 log("다시 배치: %s 에서 %s 로" % (rid, new))

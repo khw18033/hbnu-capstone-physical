@@ -54,7 +54,54 @@ DEFAULTS = {
     "device": None,
     "process_res": 504,
     "overlap": True,         # 장 사이 겹침 깊이 일관성 계산 (품질 지표)
+    # ---- 정확도 (2026-12-02 저장 데이터로 비교해 기본값을 정함 — ds_video/review 비교 그림)
+    # 두 환경(연구실 · 체육관) 비교: 흩어진 점 12.1 → 8.1 % · 15.2 → 12.3 %, 외톨이 점 6.8 → 4.1 %,
+    # 바닥 평탄도 11.2 → 9.9 cm · 6.4 → 5.6 cm (경계 0.02 + 5장 중앙값 + 사람 빼기)
+    "edge_rel": 0.02,        # 깊이 경계의 튀는 화소 · 불연속 거르기 (0 = 끔)
+    "temporal": 5,           # 장마다 최근 이만큼의 깊이를 화소별 중앙값으로 합친다 (고정 카메라, 1 = 끔)
+    "mask_fn": None,         # callable(원근 장 bgr) → bool 마스크 (사람 등). layers 면 배경으로 올리지 않을 화소, 아니면 버릴 화소
+    # ---- 배경 층 · 움직임 층 (2026-12-03 저장 데이터 비교 — 사람을 지우지 않고 따로 보인다, scene_layers.py)
+    # 체육관: 사람 84 % 가 움직임 층에, 사람 뒤 배경 채움 23 → 51 %, 빈 화소 32 → 24 %, 흩어진 점 4.3 → 3.2 %
+    "layers": True,          # 정적 점 = 화소별 배경 깊이, 움직임 · 치워짐 · 배경 바뀜은 따로 (self.dynamic …)
+    "layer_edge_rel": 0.05,  # 층 갱신에 넣는 깊이의 경계 거르기 (약하게 — 사람 화소를 덜 잃는다)
 }
+
+
+def clean_depth(depth, hist, edge_rel=0.0, mask_fn=None, img=None):
+    """한 장 깊이 다듬기 — (1) 경계의 튀는 화소 버림 (2) 움직이는 것(mask_fn) 버림 (3) 최근 장들과 화소별 중앙값.
+    버린 화소는 0 (점이 되지 않는다)"""
+    import cv2
+    d = np.asarray(depth, np.float32).copy()
+    if edge_rel and edge_rel > 0:
+        # 단안 깊이는 물체 경계를 부드러운 비탈로 이어 그 사이에 떠 있는 점을 만든다 — 이웃과 깊이 차가 큰
+        # 화소(불연속)와 그 옆을 버린다 (RealSense 의 drop_discontinuity 와 같은 규칙)
+        from ds_resources.twin.providers.realsense_depth import drop_discontinuity
+        med = cv2.medianBlur(d, 5)
+        d[np.abs(d - med) > edge_rel * np.maximum(med, 1e-3)] = 0.0
+        d = drop_discontinuity(d, edge_rel)
+    if mask_fn is not None and img is not None:
+        try:
+            m = mask_fn(img)
+            if m is not None and m.shape[:2] != d.shape[:2]:
+                m = cv2.resize(m.astype(np.uint8), (d.shape[1], d.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+            if m is not None:
+                d[m] = 0.0
+        except Exception:  # noqa: BLE001 — 가리기 실패는 깊이를 그대로 둔다
+            pass
+    if hist is not None and hist.maxlen and hist.maxlen > 1:
+        if hist and hist[-1].shape != d.shape:
+            hist.clear()
+        hist.append(d)
+        if len(hist) > 1:
+            st = np.stack(hist)
+            st = np.where(st > 0, st, np.nan)
+            import warnings
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                md = np.nanmedian(st, axis=0)
+            cnt = np.sum(~np.isnan(st), axis=0)
+            d = np.where(cnt * 2 >= len(hist), np.nan_to_num(md), 0.0).astype(np.float32)
+    return d
 
 
 # ---------------------------------------------------------------- 회전 · 좌표
@@ -118,6 +165,9 @@ def backproject_rgb(depth, K, bgr=None, stride=2, dmin=0.0, dmax=float("inf")):
     if bgr is not None:
         cols = np.ascontiguousarray(np.asarray(bgr)[::s, ::s][m][:, ::-1]).astype(np.uint8)
     return pts, cols
+
+
+FLOOR_Z = 0.15   # 배경 층: 이 높이 아래(바닥 띠)는 움직임 · 막기에서 뺀다
 
 
 # ---------------------------------------------------------------- 바닥 (상대 깊이 축척용)
@@ -369,8 +419,18 @@ class Provider:
         t1 = time.perf_counter()
         views = []
         infos = []
-        for img, (yaw, pitch) in zip(imgs, self.angles):
+        hist = getattr(self, "_hist", None)
+        if hist is None or len(hist) != len(self.angles):
+            from collections import deque
+            hist = self._hist = [deque(maxlen=max(1, int(c.get("temporal") or 1))) for _ in self.angles]
+        layers = bool(c.get("layers"))
+        for vi, (img, (yaw, pitch)) in enumerate(zip(imgs, self.angles)):
             info, depth, K = self._fn(img, fov_x=fov)
+            if layers:
+                depth = np.asarray(depth, np.float32)          # 거르기 · 합치기는 층에서 (_layer_step)
+            else:
+                depth = clean_depth(np.asarray(depth, np.float32), hist[vi], float(c.get("edge_rel") or 0.0),
+                                    c.get("mask_fn"), img)
             h, w = depth.shape[:2]
             if K is None or not np.isfinite(K).all() or float(np.asarray(K)[0, 0]) <= 0 or (
                     self.space == "relative"):
@@ -383,9 +443,13 @@ class Provider:
         scales, sources, floor_inl = self._scales(views)
         out = []
         n_pts = 0
-        for v, s in zip(views, scales):
+        self.dynamic, self.removed, self.promoted = [], [], []
+        now = (frame.get("ts_ms") or time.time() * 1000) / 1000.0
+        for vi, (v, s) in enumerate(zip(views, scales)):
             v["depth"] = v["depth"] * np.float32(s)
-            pts, cols = backproject_rgb(v["depth"], v["K"], v["img"], stride=c["stride"],
+            if layers:
+                self._layer_step(vi, v, now)
+            pts, cols = backproject_rgb(v["depth"], v["K"], v.get("bg_img", v["img"]), stride=c["stride"],
                                         dmin=float(c["min_depth_m"]), dmax=float(c["max_depth_m"]))
             T = np.eye(4)
             T[:3, :3] = v["R"]
@@ -405,6 +469,88 @@ class Provider:
         }
         self._views = views
         return out
+
+    # ---- 배경 층 (layers) — 러너가 block_cells · T_map_rig · cell_of 를 넣으면 이동 물체 자리도 막는다
+    block_cells = None
+    T_map_rig = None
+    cell_of = None
+
+    def _layer_step(self, vi, v, now):
+        """한 시점: 깊이로 배경 층을 갱신 → v["depth"] 를 배경 깊이로 바꾸고, 움직임 · 치워짐 · 바뀜 점을 모은다"""
+        import cv2
+        from ds_resources.twin.scene_layers import PixelLayers
+        c = self.cfg
+        d = clean_depth(v["depth"], None, float(c.get("layer_edge_rel") or 0.0))
+        h, w = d.shape
+        img = v["img"] if v["img"].shape[:2] == (h, w) else cv2.resize(v["img"], (w, h))
+        Ls = getattr(self, "_layers", None)
+        if Ls is None or len(Ls) != len(self.angles):
+            Ls = self._layers = [None] * len(self.angles)
+        if Ls[vi] is None or Ls[vi].B.shape != (h, w):
+            Ls[vi] = PixelLayers((h, w))
+        L = Ls[vi]
+        blk = None
+        if c.get("mask_fn") is not None:
+            try:
+                m = c["mask_fn"](img)
+                if m is not None:
+                    blk = m if m.shape[:2] == (h, w) else cv2.resize(m.astype(np.uint8), (w, h),
+                                                                     interpolation=cv2.INTER_NEAREST) > 0
+            except Exception:  # noqa: BLE001 — 가리기 실패는 막지 않을 뿐
+                blk = None
+        cells = self.block_cells
+        if cells is not None and len(cells) and self.T_map_rig is not None and self.cell_of is not None:
+            K = v["K"]
+            rc = getattr(self, "_rays", {})
+            key = (vi, h, w, round(float(K[0, 0]), 3))
+            if key not in rc:                              # 시점마다 한 번 (화소 광선)
+                vv, uu = np.mgrid[0:h, 0:w]
+                rc[key] = np.stack([(uu + 0.5 - K[0, 2]) / K[0, 0], (vv + 0.5 - K[1, 2]) / K[1, 1],
+                                    np.ones((h, w))], -1).astype(np.float32)
+                self._rays = rc
+            ray = rc[key]
+            T = np.asarray(self.T_map_rig) @ np.block([[v["R"], np.zeros((3, 1))], [np.zeros((1, 3)), np.ones((1, 1))]])
+            P = (ray * d[..., None]).reshape(-1, 3) @ T[:3, :3].T + T[:3, 3]
+            mb = np.isin(self.cell_of(P), cells).reshape(h, w) & (d > 0) & (P[:, 2].reshape(h, w) > FLOOR_Z)
+            blk = mb if blk is None else (blk | mb)
+        dyn = L.update(d, img, now, blk)
+        if self.T_map_rig is not None and dyn.any():
+            # 바닥 띠는 움직임이 아니다 — 비스듬한 바닥은 깊이가 몇 % 흔들려 '앞에 있음'으로 잡힌다
+            z = self._height(vi, v, L.last_d, h, w)
+            dyn &= z > FLOOR_Z
+        T4 = np.eye(4)
+        T4[:3, :3] = v["R"]
+        kw = dict(stride=c["stride"], dmin=float(c["min_depth_m"]), dmax=float(c["max_depth_m"]))
+        if dyn.any():
+            p, col = backproject_rgb(np.where(dyn, L.last_d, 0).astype(np.float32), v["K"], img, **kw)
+            self.dynamic.append((p, col, T4))
+        if L.removed_depth.any():
+            self.removed.append((backproject_rgb(L.removed_depth, v["K"], None, **kw)[0], None, T4))
+        if L.changed.any():
+            self.promoted.append((backproject_rgb(np.where(L.changed, L.B, 0).astype(np.float32), v["K"], None,
+                                                  **kw)[0], None, T4))
+        # 정적 = 배경 깊이 (배경 축척 그대로 — 장마다 흔들리지 않게). 아직 배경을 모르는 화소는 이번 장 깊이로 채운다
+        # (처음 몇 초 · 처음 보는 곳도 지도와 바닥 맞추기가 비지 않게) — 움직임 화소는 빼고
+        known = L.B > 0
+        st = np.where(known, L.B, np.where(dyn, 0.0, L.last_d)).astype(np.float32)
+        v["depth"] = clean_depth(st, None, float(c.get("edge_rel") or 0.0))
+        bg = np.where(known[..., None], L.C, img)
+        v["bg_img"] = bg if bg.shape[:2] == v["img"].shape[:2] else cv2.resize(bg, v["img"].shape[1::-1])
+        v["n_dyn"] = int(dyn.sum())
+
+    def _height(self, vi, v, d, h, w):
+        """깊이 → 지도 높이 z (h, w) — 광선은 시점마다 한 번 만든다"""
+        K = v["K"]
+        rc = getattr(self, "_rays", {})
+        key = (vi, h, w, round(float(K[0, 0]), 3))
+        if key not in rc:
+            vv, uu = np.mgrid[0:h, 0:w]
+            rc[key] = np.stack([(uu + 0.5 - K[0, 2]) / K[0, 0], (vv + 0.5 - K[1, 2]) / K[1, 1],
+                                np.ones((h, w))], -1).astype(np.float32)
+            self._rays = rc
+        T = np.asarray(self.T_map_rig)
+        rz = (T[2, :3] @ v["R"]).astype(np.float32)          # 지도 z 행 · 시점 회전
+        return rc[key] @ rz * d + np.float32(T[2, 3])
 
     def _scales(self, views):
         """미터 모델은 1. 상대 깊이는 (1) 겹침으로 장끼리 축척을 맞추고 (2) 합친 rig 점군의 가장 낮은 수평

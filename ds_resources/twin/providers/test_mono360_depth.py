@@ -40,7 +40,7 @@ def fake_depth_fn(yaws_pitches, h=1.2, wall_r=4.0, scale=1.0, space="metric"):
 
 def make_provider(space="metric", scale=1.0, h=1.2, **kw):
     cfg = {"n_views": 6, "pitch_deg": -15.0, "fov_deg": 90.0, "width": 96, "stride": 2, "max_depth_m": 50.0,
-           "camera_height_m": h, "space": space, "model_name": "fake"}
+           "camera_height_m": h, "space": space, "model_name": "fake", "edge_rel": 0.0, "temporal": 1}
     cfg.update(kw)
     angles = m.view_angles(cfg["n_views"], 0.0, cfg["pitch_deg"])
     cfg["depth_fn"] = fake_depth_fn(angles, h=h, scale=scale, space=space)
@@ -227,3 +227,19 @@ def test_integrate_into_twinmap_contract():
     for pts, cols, T_rig_cam in p.points({"color_bgr": pano(), "depth_m": None, "ts_ms": 5, "n": 1, "meta": {}}):
         added += tm.integrate("cam360-001", pts, cols, T_map_rig @ T_rig_cam, 5)
     assert added > 100
+
+
+def test_clean_depth_edge_mask_temporal():
+    from collections import deque
+    d = np.full((40, 40), 3.0, np.float32)
+    d[:, 20:] = 8.0                                  # 깊이 절벽
+    out = m.clean_depth(d, None, edge_rel=0.02)
+    assert (out[:, 18:22] == 0).any() and out[5, 5] == 3.0 and out[5, 35] == 8.0
+    mask = np.zeros((40, 40), bool)
+    mask[:5, :5] = True
+    out = m.clean_depth(d, None, mask_fn=lambda img: mask, img=np.zeros((40, 40, 3), np.uint8))
+    assert (out[:5, :5] == 0).all() and out[10, 10] == 3.0
+    hist = deque(maxlen=3)
+    for v in (3.0, 9.0, 3.2):
+        out = m.clean_depth(np.full((8, 8), v, np.float32), hist)
+    assert abs(out[0, 0] - 3.2) < 1e-6              # 튄 9.0 은 중앙값에서 빠짐

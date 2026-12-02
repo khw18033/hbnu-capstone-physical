@@ -176,7 +176,7 @@ TRACK_LIFT_M = 0.03     # 궤적 선을 바닥 점에 묻히지 않게 살짝 �
 
 #: kind 별 그리기 모듈 — 늦게 import 해 log(rr, msg) 또는 log(rr, msg, t) 를 부른다. 없으면 건너뜀
 DRAWERS = {"coverage": "ds_resources.twin.viewer_coverage", "zones": "ds_resources.twin.viewer_zones",
-           "wifi": "ds_resources.twin.viewer_wifi"}
+           "wifi": "ds_resources.twin.viewer_wifi", "objects": "ds_resources.twin.viewer_objects"}
 _drawer_cache: dict = {}
 
 
@@ -528,6 +528,7 @@ def build_blueprint(rrb, hide=(), video=False, layout=False, spin=0.0, sources=(
         side = rrb.Vertical(*vids, rrb.TimeSeriesView(origin="hud", name="hud"),
                             rrb.TextDocumentView(origin="hud", name="hud 표"),
                             rrb.TextDocumentView(origin="scene", name="상황 분석(VLM)"),
+                            rrb.TextDocumentView(origin="changes", name="변화 기록"),
                             rrb.TextDocumentView(origin="wifi_status", name="Wi-Fi"))
         body = rrb.Horizontal(view3d, side, column_shares=[7, 3])
     else:
@@ -535,8 +536,9 @@ def build_blueprint(rrb, hide=(), video=False, layout=False, spin=0.0, sources=(
         srcs = sorted(sources)
         if srcs:                                           # 실시간 카메라 화면은 지도 옆 칸으로 (지도 위에는 시야 범위만)
             body = rrb.Horizontal(body, rrb.Vertical(*[rrb.Spatial2DView(origin="video/%s" % s, name=s) for s in srcs],
+                                                     rrb.TextDocumentView(origin="changes", name="변화 기록"),
                                                      rrb.TextDocumentView(origin="wifi_status", name="Wi-Fi"),
-                                                     name="카메라 화면", row_shares=[4] * len(srcs) + [1]),
+                                                     name="카메라 화면", row_shares=[4] * len(srcs) + [1, 1]),
                                   column_shares=[7, 3])
     extra = [] if video else [rrb.TimePanel(state="expanded")]   # 아래 시간 칸 — ⏸ 로 지금 상태에서 멈춤, ▶ 로 실시간
     return rrb.Blueprint(body, *extra, collapse_panels=bool(video))

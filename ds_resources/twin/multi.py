@@ -121,6 +121,46 @@ def level_solve(loc, views, T_level):
     return T2 @ T_level, n, rmse
 
 
+def icp_refine(parts, T, tmap, iters=15, match_m=0.4, max_move_m=1.0):
+    """바닥은 그대로 두고 수평 위치 · 방향만 점끼리 맞춘다 (지도 점에 가까운 짝으로 rigid2d 반복).
+    저장 데이터(연구실): RealSense ↔ 360 거리 중앙값 22.0 → 13.9 cm, 10 cm 안 15 → 33 % (2026-12-02).
+    나아지지 않거나 너무 많이 움직이면 그대로 → (T, 결과 dict 또는 None)"""
+    try:
+        from scipy.spatial import cKDTree
+    except ImportError:
+        return T, None
+    from ds_resources.twin import geometry
+    xyz = tmap.voxels()[0]
+    if len(xyz) < 1000:
+        return T, None
+    tree = cKDTree(np.asarray(xyz[:: max(1, len(xyz) // 300000)], np.float64))
+    A = np.concatenate([geometry.transform(T @ np.asarray(Tc), p) for p, _, Tc in parts if len(p)])
+    A = A[(A[:, 2] > 0.1) & (A[:, 2] < 2.0)][::3]                  # 바닥 빼고 (바닥은 이미 맞음)
+    if len(A) < 200:
+        return T, None
+    d0, _ = tree.query(A)
+    med0 = float(np.median(d0[d0 < 0.5])) if (d0 < 0.5).any() else None
+    Tacc = np.eye(4)
+    B = A.copy()
+    for _ in range(iters):
+        d, j = tree.query(B)
+        m = d < match_m
+        if m.sum() < 50:
+            break
+        yaw, t = rigid2d(B[m, :2], tree.data[j[m], :2])
+        R2 = np.eye(4)
+        R2[:2, :2] = [[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]]
+        R2[:2, 3] = t
+        B = B @ R2[:3, :3].T + R2[:3, 3]
+        Tacc = R2 @ Tacc
+    d1, _ = tree.query(B)
+    med1 = float(np.median(d1[d1 < 0.5])) if (d1 < 0.5).any() else None
+    move = float(np.hypot(*Tacc[:2, 3]))
+    if med0 is None or med1 is None or med1 >= med0 or move > max_move_m:
+        return T, None
+    return Tacc @ T, {"before_cm": round(med0 * 100, 1), "after_cm": round(med1 * 100, 1), "move_m": round(move, 2)}
+
+
 def median_depth(frames, min_frac=MIN_FRAC):
     """깊이 장들 → 화소별 중앙값 (0 은 없음으로 보고 뺀다). 값 있는 장이 min_frac 미만인 화소는 0"""
     if len(frames) == 1:
@@ -235,12 +275,19 @@ class ExtraCamera:
             if len(near) < NEED_FIXES:                 # 서로 맞지 않는다 — 틀린 짝일 수 있어 더 모은다
                 return 0
             pick = max(near, key=lambda f: f[0])
-            self.T, self.method = pick[1], ("floor+feature_match" if getattr(self, "level", None) else "feature_match")
+            T_new = pick[1]
+            if getattr(self, "level", None):                 # 바닥 먼저로 놓았으면 점끼리 수평으로 다듬는다 (ICP)
+                T_new, icp = icp_refine(parts, T_new, tmap)
+                if icp:
+                    self.level["icp"] = icp
+            self.T, self.method = T_new, ("floor+feature_match" if getattr(self, "level", None) else "feature_match")
             spread = float(max(np.linalg.norm(f[1][:3, 3] - mid) for f in near))
             tmap.set_source_pose(self.name, self.T, frame="%s/rig" % self.name, method=self.method,
                                  provider=self.prov.name, ts_ms=fr.get("ts_ms"))
-            self.log("%s: 지도에 놓음 (특징점 매칭, 인라이어 %d, 흩어짐 %.2f m) — 틀리면 config/twin_poses.json 으로 준다"
-                     % (self.name, pick[0], spread))
+            self.log("%s: 지도에 놓음 (%s, 인라이어 %d, 흩어짐 %.2f m%s) — 틀리면 config/twin_poses.json 으로 준다"
+                     % (self.name, self.method, pick[0], spread,
+                        (", 점 맞춤 %s → %s cm" % (self.level["icp"]["before_cm"], self.level["icp"]["after_cm"]))
+                        if getattr(self, "level", None) and self.level.get("icp") else ""))
         self.parts = (parts, fr.get("ts_ms") or 0)
         return self.reintegrate(tmap)
 

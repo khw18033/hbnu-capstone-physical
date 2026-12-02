@@ -219,6 +219,7 @@ class RobotLocalizer:
         self.preps = {n: CameraPrep(self.cams[n], max_width) for n in self.robots}
         self.kfs = []
         self.trails = {n: deque(maxlen=300) for n in self.robots}
+        self.pose_t = {}                                   # 이름 → 마지막 자세 시각 (장면 물체가 로봇 자리를 안다)
         self.last_T = {}
         self.anchor = {}                                   # 이름 → {map (x, y, yaw), odom (x, y, yaw), z, R, t, sign}
         self.last_odom = {}
@@ -309,6 +310,7 @@ class RobotLocalizer:
             return None
         T = res["T_map_cam"]
         self.last_T[name] = T                            # 지도 위 탐지 이름(labels)이 쓴다
+        self.pose_t[name] = time.time()
         xyz = [round(float(v), 3) for v in T[:3, 3]]
         st["ok"] += 1
         st["last_why"] = ""
@@ -342,6 +344,7 @@ class RobotLocalizer:
         T[:3, :3] = Rz @ a["R"]
         T[:3, 3] = [x, y, a["z"]]
         self.last_T[name] = T
+        self.pose_t[name] = time.time()
         xyz = [round(x, 3), round(y, 3), round(a["z"], 3)]
         self.trails[name].append(xyz)
         self.stats[name]["odom"] = self.stats[name].get("odom", 0) + 1

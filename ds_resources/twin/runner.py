@@ -158,6 +158,10 @@ def run(args, log=print):
         cfg.setdefault("grazing_deg", getattr(args, "grazing_deg", 84.0))
         cfg.setdefault("grazing_step", 4)
         cfg.setdefault("stride", 1)          # 융합한 한 장만 점으로 바꾸므로 화소를 다 쓴다
+    if args.provider == "mono360_depth" and getattr(args, "mask_people", True):
+        mf = person_mask_fn(log)                        # 사람: 배경 층이면 배경으로 올리지 않게 막고, 아니면 지도 점에서 뺀다
+        if mf is not None:
+            cfg.setdefault("mask_fn", mf)
     prov = load_provider(args.provider, cfg)
     source = (args.source_name or (args.source if args.replay else None)
               or getattr(prov, "default_source", None) or args.provider)
@@ -212,6 +216,11 @@ def run(args, log=print):
         msg = tmap.snapshot() if kind == "snapshot" else tmap.delta()
         if kind == "snapshot" or msg["geometry"]["blocks_added"]:
             pub.send(msg)
+        if scene is not None and T_map_rig is not None:
+            try:
+                pub.send(scene_message())
+            except Exception as e:  # noqa: BLE001
+                log("장면 물체 내보내기 실패: %s" % e)
         pub.heartbeat({"source": source, "provider": prov.name, "zone": args.zone, "map_id": tmap.map_id,
                        "ts_ms": int(time.time() * 1000), "frames": n_frames, "voxels": tmap.count(),
                        "state": "running" if T_map_rig is not None else "fitting_floor",
@@ -250,6 +259,61 @@ def run(args, log=print):
         if n and loc.thread is None and loc.robots:
             loc.start()
             log("로봇 위치 특정 시작 (실험): %s · 지도 키프레임 %d" % (", ".join(loc.robots), n))
+
+    # ---- 장면 물체 (배경 층의 변화 → 물체 · 이동 이력 · 사건, scene_objects.py) — 360 배경 층을 쓸 때
+    scene = None
+    scene_state = {"changes": [], "dyn": None}
+    if getattr(prov, "cfg", {}).get("layers") and getattr(args, "scene_objects", True):
+        from ds_resources.twin.scene_objects import SceneObjects
+        scene = SceneObjects()
+
+    def step_scene(frame):
+        if scene is None or T_map_rig is None:
+            return
+        if prov.T_map_rig is None:
+            prov.T_map_rig, prov.cell_of = T_map_rig, scene.cell_of
+            scene.origin = np.asarray(T_map_rig[:2, 3], float)
+
+        def to_map(parts, with_cols=False):
+            ps = [geometry.transform(T_map_rig @ np.asarray(T), p) for p, _, T in parts if len(p)]
+            P = np.concatenate(ps).astype(np.float32) if ps else np.zeros((0, 3), np.float32)
+            if not with_cols:
+                return P
+            cs = [c for p, c, _ in parts if len(p)]
+            return P, (np.concatenate(cs) if cs else np.zeros((0, 3), np.uint8))
+        try:
+            dP, dC = to_map(getattr(prov, "dynamic", []), True)
+            robots = None
+            if loc is not None:
+                tnow = time.time()
+                robots = [(n, loc.trails[n][-1][:2]) for n, t in getattr(loc, "pose_t", {}).items()
+                          if tnow - t < 5.0 and loc.trails.get(n)]
+            ev = scene.step(frame["ts_ms"] / 1000.0 if frame.get("ts_ms") else time.time(), dP, dC,
+                            to_map(getattr(prov, "removed", [])), to_map(getattr(prov, "promoted", [])), robots)
+            prov.block_cells = np.array(sorted(scene.mobile_cells()), np.int64)
+            scene_state["changes"] += ev
+            scene_state["dyn"] = (dP, dC)
+            for e in ev:
+                if e["type"] in ("이동 시작", "옮겨짐", "이동 물체로"):
+                    log("장면: %s #%d %s%s" % (e["type"], e["id"], e["xy"], (" ← %s" % e["frm"]) if e.get("frm") else ""))
+        except Exception as e:  # noqa: BLE001 — 물체 추적 문제로 지도가 멈추지 않게
+            log("장면 물체 실패: %s" % e)
+
+    def scene_message():
+        """kind "objects": 물체 상태 · 이번 사이 사건 · 움직임 층 점 (5 cm 로 솎음, float16)"""
+        from ds_resources.twin.core import b64
+        dP, dC = scene_state["dyn"] if scene_state["dyn"] is not None else (np.zeros((0, 3), np.float32),
+                                                                            np.zeros((0, 3), np.uint8))
+        if len(dP):
+            _, ui = np.unique(np.floor(dP / 0.05).astype(np.int64), axis=0, return_index=True)
+            ui = ui[:SCENE_MAX_PTS]
+            dP, dC = dP[ui], dC[ui]
+        msg = {"schema": "twin/1", "kind": "objects", "source": source, "zone": args.zone, "map_id": tmap.map_id,
+               "ts_ms": int(time.time() * 1000), "objects": scene.summary(), "changes": scene_state["changes"],
+               "dynamic": {"n": int(len(dP)), "points_b64": b64(dP.astype(np.float16)),
+                           "colors_b64": b64(np.asarray(dC, np.uint8))}}
+        scene_state["changes"] = []
+        return msg
 
     robot_pts = None
     if loc is not None and getattr(args, "robot_points", True):
@@ -464,6 +528,7 @@ def run(args, log=print):
                 time.sleep(max(0.0, gap - (time.time() - t0)))
             continue
         parts = prov.points(frame)
+        step_scene(frame)
         rebuilt = False
         if win:
             recent.append((frame["ts_ms"], parts))
@@ -572,6 +637,37 @@ def load_zones(path, log=print):
     return got
 
 
+SCENE_MAX_PTS = 15000      # 움직임 층 점 상한 (kind objects 한 통)
+
+
+def person_mask_fn(log=print):
+    """360 자른 장 → 사람 화소 마스크 (YOLO26n-seg CPU ONNX, 가중치가 없으면 None).
+    배경 층(layers, 기본)에서는 지우지 않고 '배경으로 올리지 않을 화소'로 쓴다 — 사람은 움직임 층에 보이고, 오래 앉아
+    있어도 배경이 되지 않는다 (2026-12-03 저장 데이터: 사람 배경화 47 → 10 %, 연구실). layers 끔이면 지도 점에서 뺀다"""
+    import os
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    if not os.path.exists(os.path.join(root, "models", "yolo26n-seg", "yolo26n-seg_640.onnx")):
+        return None
+    try:
+        sys.path.insert(0, os.path.join(root, "vision", "runners"))
+        import yolo_seg_cpu
+        seg = yolo_seg_cpu.Yolo26nSegCpuRunner({"model": "models/yolo26n-seg/yolo26n-seg_{imgsz}.onnx", "imgsz": 640,
+                                                "conf": 0.3, "threads": 4})
+    except Exception as e:  # noqa: BLE001
+        log("사람 빼기를 끈다 (분할 모델을 못 올림: %s)" % e)
+        return None
+    import cv2
+
+    def fn(img):
+        m = np.zeros(img.shape[:2], np.uint8)
+        for d in (seg(img)[1] or []):
+            if d.get("name") == "person" and d.get("_poly") is not None:
+                cv2.fillPoly(m, [np.round(np.asarray(d["_poly"])).astype(np.int32)], 1)
+        return cv2.dilate(m, np.ones((9, 9), np.uint8)) > 0
+    log("사람 분할: 360 사람 화소를 배경으로 올리지 않게 막는다 (YOLO26n-seg CPU)")
+    return fn
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="python -m ds_resources.twin", description="디지털 트윈 지도 (고정 카메라 1개)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -615,6 +711,10 @@ def build_parser():
                    help="같은 지도에 더할 고정 카메라, 예) realsense_depth=realsense mono360_depth=http://127.0.0.1:10001/stream")
     r.add_argument("--also-every", type=float, default=3.0, help="더한 고정 카메라를 처리하는 간격(초)")
     r.add_argument("--localize-every", type=float, default=1.0, help="로봇 위치 특정 간격(초)")
+    r.add_argument("--no-scene-objects", dest="scene_objects", action="store_false",
+                   help="장면 물체(움직임 층 · 이동 이력 · 사건 kind objects)를 끈다")
+    r.add_argument("--no-mask-people", dest="mask_people", action="store_false",
+                   help="360 사람 분할(CPU)을 쓰지 않는다 — 기본은 사람 화소를 배경으로 올리지 않게 막는다 (layers 끔이면 뺀다)")
     r.add_argument("--no-robot-points", dest="robot_points", action="store_false",
                    help="로봇 영상으로 지도 점을 만들지 않는다 (위치만)")
     r.add_argument("--keyframe-every", type=float, default=30.0, help="위치 특정용 지도 키프레임을 새로 만드는 간격(초)")

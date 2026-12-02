@@ -1149,9 +1149,37 @@ class Controller:
             return None
         self.emit("replanned", rid, reason="입력 들어옴: %s — 예산을 다시 나눔" % ", ".join(came), detail={"sources_up": came})
         self.stop(rid, "다시 배치")
-        new = self.submit(**args)
+        new = self.submit(**{k: v for k, v in args.items() if k != "base_limits"})
+        if "base_limits" in args:                       # 부하로 건 한도는 그대로 — 사람이 건 한도만 기억해 둔다
+            self._resubmit.get(new, {})["base_limits"] = args["base_limits"]
         self._resubmit.pop(rid, None)
         return new
+
+    def replan_for_pressure(self, rid, level, why=""):
+        """서버 부하 단계(ds_resources.pressure)에 맞춰 서버에 한도를 걸고 배치를 다시 계산한다.
+        배치표가 달라질 때만 지금 요청을 멈추고 새로 낸다 → (새 request_id 또는 None, 바뀐 줄들)"""
+        from ds_resources import pressure as pr
+        args = self._resubmit.get(rid)
+        if not args:
+            return None, []
+        base = args.get("base_limits", args.get("limits"))
+        lim = pr.merge_limits(base, level, self.local)
+        p = self.prepare(args["sources"], args["models"], args.get("profile"), args.get("target_fps"),
+                         args.get("cpu_tasks"), args.get("task_specs"), functions=args.get("functions"),
+                         assign=args.get("assign"), manual=args.get("manual"), limits=lim)
+        if not p.get("ok"):
+            return None, []
+        old = (self.state.data["requests"].get(rid) or {}).get("plan") or {}
+        diff = pr.moved(old, p["plan"])
+        if not diff:
+            return None, []
+        self.emit("replanned", rid, reason="서버 부하 %s (%s) — %s" % (pr.NAMES.get(level, level), why, "; ".join(diff)),
+                  detail={"pressure": level, "changes": diff, "limits": lim})
+        self.stop(rid, "부하로 다시 배치")
+        new = self.submit(**dict({k: v for k, v in args.items() if k != "base_limits"}, limits=lim))
+        self._resubmit.get(new, {})["base_limits"] = base
+        self._resubmit.pop(rid, None)
+        return new, diff
 
     def poll(self):
         self.flush_outbox()

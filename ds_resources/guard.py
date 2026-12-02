@@ -7,7 +7,9 @@
      덜어 낸다. 최신 항목과 메시지 꼴은 그대로다(읽는 쪽은 최근 것만 본다). Redis 의 allkeys-lru 가 꽉 차서 스트림을
      통째로 지우는 일을 막는다.
   2) CPU — 무거운 보조 작업(트윈 지도 러너 · VLM)을 nice 10 으로 낮춰 데이터 서버 · 인지(실시간)가 먼저 돌게 한다.
-  3) 서버 메모리(MemAvailable) · GPU(nvidia-smi) — 위험 선을 연달아 넘으면 덜 중요한 창부터 끈다:
+  3) 부하 단계(pressure.py) — 2분 추세로 정상 · 주의 · 경고 · 위험을 정해 Redis ds_pressure 에 쓴다. 오케스트레이터가
+     읽어 서버에 한도를 걸고 배치를 다시 계산한다(CPU 단계는 소스 파이로, GPU 는 fps 를 낮춤).
+  4) 서버 메모리(MemAvailable) · GPU(nvidia-smi) — 위험 선을 연달아 넘으면 덜 중요한 창부터 끈다:
      상황 분석(VLM, ds_vlm*) → 디지털 트윈(ds_twin*). 데이터 서버 · 인지는 끄지 않는다. 끈 것은 창에 적는다.
 
 기존 것을 쓴다: 창 끄기는 tools/ds_stop.sh(이름표 확인), GPU 는 twin.hud.nvidia_smi. 새 의존 없음.
@@ -23,6 +25,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+from ds_resources import pressure
 
 REPO = Path(__file__).resolve().parents[1]
 PID_DIR = Path("/tmp/ds_launcher")
@@ -244,6 +248,7 @@ def main(argv=None):
         % (a.budget_mb, RAM_MIN_MB, GPU_SPARE_MB, DANGER_TICKS, " → ".join(SHED_ORDER)))
     niced, ticks, last_report, net_seen = set(), 0, 0.0, set()
     links = LinkWatch(r)
+    press = pressure.Pressure()
     while True:
         for k, mb, keep in redis_step(r, a.budget_mb):
             log("Redis %s %.0f MB → 최근 %d개만 남김" % (k, mb, keep))
@@ -264,6 +269,12 @@ def main(argv=None):
         for name in nice_step(niced):
             log("CPU 양보: %s 를 낮은 우선순위로 (실시간 처리 먼저)" % name)
         ram, gpu = mem_available_mb(), gpu_free_mb()
+        ch = press.add(ram, gpu, press.sample_cpu(), gpu_pct=pressure.gpu_util())       # 2분 추세로 부하 단계 — 오케스트레이터가 배치를 다시 계산
+        pressure.write(r, press.state())
+        if ch:
+            log("부하 단계 %s → %s: %s%s" % (pressure.NAMES[ch[0]], pressure.NAMES[ch[1]], press.why or "여유",
+                                          " (2분 뒤 예상 메모리 %s MB · GPU 여유 %s MB)" % (
+                                              press.pred.get("ram_mb"), press.pred.get("gpu_mb")) if ch[1] else ""))
         why = danger(ram, gpu)
         ticks = ticks + 1 if why else 0
         if why and ticks >= DANGER_TICKS:
@@ -290,7 +301,7 @@ def main(argv=None):
                 rm = "%.2f / %.2f GB" % (info["used_memory"] / 1e9, (info.get("maxmemory") or 0) / 1e9)
             except Exception:  # noqa: BLE001
                 rm = "?"
-            log("상태: 메모리 남은 %s MB, GPU 남은 %s MB, Redis %s" % (ram, gpu, rm))
+            log("상태: 메모리 남은 %s MB, GPU 남은 %s MB, Redis %s, 부하 %s" % (ram, gpu, rm, pressure.NAMES[press.level]))
         if a.once:
             return 0
         time.sleep(max(1.0, a.every))
