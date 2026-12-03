@@ -69,7 +69,7 @@ def test_yaw_and_camera_defaults(tmp_path):
     assert lz.robot_camera("ep-001", tmp_path)["hfov_deg"] == 67.0
     # 실제 설정: EP 는 바닥 제약(높이 0.12 m), Go1 은 끔 — 어안 화각 110° 에서 제약을 켜면 위치 찾기가 7/30, 끄면 27/30 (2026-12-02)
     assert lz.robot_camera("ep-001")["height_m"] == 0.12 and not lz.robot_camera("robot1").get("height_m")
-    assert lz.robot_camera("robot1")["fov_deg"] == 110
+    assert lz.robot_camera("robot1")["fov_deg"] == 170
 
 
 def test_frame_age_from_header():
