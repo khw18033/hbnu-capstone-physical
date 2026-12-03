@@ -341,6 +341,7 @@ continuous jog, step size or speed, and a path designer.
 | 객체 탐지 로그, 판단 근거 | Detection results over time and the evidence behind decisions |
 | 장치, 위험 / 제어 / 지표 / 로봇 | Device state and risk, command history, metrics, robot state |
 | 가상 맵 | Unity page or the built-in 2D map, with abnormal points |
+| 트윈 요약 맵 (twin summary map) | Digital twin minimap: the 360 camera at the origin, other cameras, robots, people, blind spots (targets), and the robot's route |
 | SAR, SAR 패스 비행, 드론 상태판, RTK 상태 | SAR image, pass flight progress, drone dashboard (arming, mode, altitude, speed, heading, satellites, battery), RTK fix |
 
 #### 9. Drone
@@ -401,6 +402,7 @@ or when the window closes. A "녹화 중" card shows at the top right.
 | Robot arm control | Hardware panel | Robot arm node |
 | Inference video, detection status board | Device window, first screen | Data stream ports |
 | Scan to target | Built-in scan missions | Data stream (scan desk), robot |
+| Blind spot patrol | The fixed camera blind spot mission | Data stream digital twin map (Redis 6380), robot |
 | Autonomous driving relay | "문 앞까지 자율주행" mission | Robot relay, obstacle detection video |
 | Drone flight (preset, composite move, SAR capture) | Drone panels | Drone broker, flight runner on the drone's Pi |
 | Mission history, replay | ◷ 임무 이력 | `npm run dev` (local) or a history server |
@@ -415,12 +417,12 @@ with an English copy (`*.en.json`). The sentence is what to say or type.
 |---------|-------------------|-------|
 | 문 쪽으로 이동 (to the door) | 저기 문 쪽으로 가 | Scan detection on the data stream |
 | 박스 앞까지 이동 (to the box) | 박스 앞까지 이동해 | Scan detection on the data stream |
+| 고정 카메라 사각지대 탐지 (fixed camera blind spots) | 고정 카메라의 사각지대를 탐지해줘 | Digital twin map on the data stream. Repeats until "End patrol" is pressed |
 | 장치 하나를 @까지 이동 (one device to @) | 장치 하나를 @까지 이동시켜 | `@` is replaced by the target named in the sentence |
 | 장치 두 대를 @까지 이동 (two devices to @) | 장치 두 가지를 @까지 이동시켜 | Second device moves after a person confirms |
 | 장치 두 가지로 이상 탐지 (anomaly detection) | 장치 두 가지로 이상 탐지를 진행해 | |
 | 문 앞까지 자율주행 (drive to the door) | 문 앞까지 자율주행 진행해 | Receives the autonomous driving relay; sends nothing |
 | 503호에서 복도 엘리베이터 앞까지 | 503호에서 복도에 있는 엘리베이터 앞까지 이동해줘. | Script playback |
-| 503호 내 고정 카메라 사각지대 탐지 | 503호 내에서 고정 카메라의 사각지대를 탐지해줘. | Script playback |
 | 월류방어벽 자동 개폐 (flood wall) | 월류방어벽 자동 개폐 시스템을 가동해. | Script playback |
 | 415호에서 503호로 (room 415 to 503) | 415호에서 503호로 이동해줘 | Script playback, the first demo mission |
 
@@ -436,7 +438,7 @@ gateway loads it.
 | Branch | What the console receives | Where |
 |--------|---------------------------|-------|
 | `Hardware` | Robot state and command answers (MQTT), camera video | 로봇 (MQTT 브로커), 영상 소켓 |
-| `Data_stream` | Video and detection per source (ports 10001+), scan desk `/scan/*`, detection model placement | 객체 탐지 추론 스트림 |
+| `Data_stream` | Video and detection per source (ports 10001+), scan desk `/scan/*`, detection model placement, digital twin map (Redis `twin_stream:twin`) | 객체 탐지 추론 스트림 |
 | `Backend` | Mission history server (:8850) | History band in ◷ 임무 이력 |
 
 Tools for working without them:
@@ -446,9 +448,10 @@ npm run history:mock     # fake history server
 npm run history:check    # does a history server answer as specified
 npm run history:push     # upload local mission-history/ to a server
 npm run scan:mock        # fake scan desk
+npm run twin:mock -- --person stand   # fake digital twin map (Redis 6390, a person stands on the route)
 ```
 
-Checks: `npm run typecheck`, `npm run build` and 138 `npm run verify:*`
+Checks: `npm run typecheck`, `npm run build` and 141 `npm run verify:*`
 scripts (listed in `viz-debugger/package.json`). Most of them include a
 negative control that must fail when the check is disabled.
 
@@ -471,6 +474,8 @@ negative control that must fail when the check is disabled.
 | "멈춤: prepare, no_vision" or "timeout" | The targeted detection results the scan desk uses are late or stopped. The first run after the vision process restarts is slow while it loads models | If it still stops after the page asks again, check that targeted detection runs for that device in the data stream |
 | A scan stays at one angle | It is waiting for that angle's image; slow targeted detection makes this long | After 60 seconds without one it stops with "멈춤: mark, no_frame". Check the data stream's targeted detection speed |
 | The robot stops at the wrong distance from the target | The camera's distance estimate is off | Change a and b in "거리 보정" under path planning, or use "실측으로 맞추기" |
+| The blind spot mission stops at "Check the twin connection" | The digital twin map is not running, or the Redis address is wrong | Start the digital twin map in the launcher and check that the Redis field in connection settings points to port 6380 of the data stream server |
+| The blind spot patrol never ends | It is a mission that repeats | "End patrol" in the "Watch the last detection times" node details, or stop |
 | A key does nothing | Typing, a mission drives the device, or no broker | Click an empty area, stop the mission, or check the connection |
 | No mission record | Not started from `npm run dev`, or not started | Use `npm run dev` and press "▶ 임무 시작" |
 | Screen is tangled | | "↺ 초기화" twice; device connections stay |

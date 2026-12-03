@@ -13,7 +13,6 @@
 
 import legacySidecar from '../../scenarios/MSN-260826-01.match.json' with { type: 'json' };
 import script01 from '../../scenarios/MSN-260831-01.json' with { type: 'json' };
-import script02 from '../../scenarios/MSN-260831-02.json' with { type: 'json' };
 import script03 from '../../scenarios/MSN-260831-03.json' with { type: 'json' };
 import script04 from '../../scenarios/MSN-260909-01.json' with { type: 'json' };
 import script05 from '../../scenarios/MSN-260915-01.json' with { type: 'json' };
@@ -24,10 +23,11 @@ import script09 from '../../scenarios/MSN-261027-01.json' with { type: 'json' };
 import script10 from '../../scenarios/MSN-261123-01.json' with { type: 'json' };
 import script11 from '../../scenarios/MSN-261123-02.json' with { type: 'json' };
 import script12 from '../../scenarios/MSN-261123-03.json' with { type: 'json' };
+import script13 from '../../scenarios/MSN-261203-01.json' with { type: 'json' };
 import { LEGACY_ID, SCRIPT_IDS } from './manifest.ts';
 import type { ScriptLibraryEntry, ScriptScenario } from './types.ts';
 
-const scripts = [script01, script02, script03, script04, script05, script06, script07, script08, script09, script10, script11, script12] as unknown as ScriptScenario[];
+const scripts = [script01, script03, script04, script05, script06, script07, script08, script09, script10, script11, script12, script13] as unknown as ScriptScenario[];
 
 // 목록(manifest)과 실물(import)의 대조 — 대본을 더할 때 한쪽만 늘면 여기서 즉시 죽는다.
 {
@@ -110,7 +110,17 @@ export function slotDriven(missionId: string): boolean {
  * 것이라, 자기 방식으로 도는 편(`script` · `relay`)에서는 열지 않는다. 선언 없는 편은 그대로 연다.
  */
 export function opensRobotGate(missionId: string): boolean {
-  return scanFlow(missionId);
+  return scanFlow(missionId) || blindSpotFlow(missionId);
+}
+
+/**
+ * **사각지대 탐지 흐름을 쓰는 편인가** (261203). 대본이 `robotFlow: 'blind-spot'` 을 선언했을 때만 참이다.
+ *
+ * data_stream 디지털 트윈(`twin_stream`)에서 사각지대 · 로봇 위치를 받아 화면이 경로를 세우고 로봇을 보낸다
+ * (`physical/blindLink.ts`). 승인이 로봇 관문을 연다. 문 찾기 흐름의 준비 단계(방위 · 도면)는 안 돈다 — `scanFlow()` 가 거짓이다.
+ */
+export function blindSpotFlow(missionId: string): boolean {
+  return libraryEntry(missionId)?.script?.robotFlow === 'blind-spot';
 }
 
 /**
