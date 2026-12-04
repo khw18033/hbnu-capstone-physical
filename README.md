@@ -476,6 +476,7 @@ negative control that must fail when the check is disabled.
 | The robot stops at the wrong distance from the target | The camera's distance estimate is off | Change a and b in "거리 보정" under path planning, or use "실측으로 맞추기" |
 | The blind spot mission stops at "Check the twin connection" | The digital twin map is not running, or the Redis address is wrong | Start the digital twin map in the launcher and check that the Redis field in connection settings points to port 6380 of the data stream server |
 | The blind spot patrol never ends | It is a mission that repeats | "End patrol" in the "Watch the last detection times" node details, or stop |
+| "No place from which the blind spot can be seen" | The 360 depth map marks far empty floor as obstacles, so the robot has little room to move | Turn on "Trust map obstacles less" in a blind spot node's details or in the enlarged twin summary map. Real obstacles are stopped by the robot's front camera, so use it only with front camera obstacle detection on |
 | A key does nothing | Typing, a mission drives the device, or no broker | Click an empty area, stop the mission, or check the connection |
 | No mission record | Not started from `npm run dev`, or not started | Use `npm run dev` and press "▶ 임무 시작" |
 | Screen is tangled | | "↺ 초기화" twice; device connections stay |
