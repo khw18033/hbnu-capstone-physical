@@ -341,7 +341,7 @@ continuous jog, step size or speed, and a path designer.
 | 객체 탐지 로그, 판단 근거 | Detection results over time and the evidence behind decisions |
 | 장치, 위험 / 제어 / 지표 / 로봇 | Device state and risk, command history, metrics, robot state |
 | 가상 맵 | Unity page or the built-in 2D map, with abnormal points |
-| 트윈 요약 맵 (twin summary map) | Digital twin minimap: the 360 camera at the origin, other cameras, robots, people, blind spots (targets), and the robot's route |
+| 트윈 요약 맵 (twin summary map) | Digital twin minimap: the 360 camera at the origin, other cameras, robots, people, blind spots (targets), and the robot's route. The Data stream point map seen from above can be laid underneath ("실물 바탕"); orange hatching marks cells the twin calls obstacles while their points lie near the floor. The enlarged view can confirm or reject the map ("맵 확정") |
 | SAR, SAR 패스 비행, 드론 상태판, RTK 상태 | SAR image, pass flight progress, drone dashboard (arming, mode, altitude, speed, heading, satellites, battery), RTK fix |
 
 #### 9. Drone
@@ -455,9 +455,10 @@ npm run history:check    # does a history server answer as specified
 npm run history:push     # upload local mission-history/ to a server
 npm run scan:mock        # fake scan desk
 npm run twin:mock -- --person stand   # fake digital twin map (Redis 6390, a person stands on the route)
+npm run twin:mock -- --drift --proposal-every 30   # with floor seen floating and a map confirm proposal every 30 s
 ```
 
-Checks: `npm run typecheck`, `npm run build` and 142 `npm run verify:*`
+Checks: `npm run typecheck`, `npm run build` and 143 `npm run verify:*`
 scripts (listed in `viz-debugger/package.json`). Most of them include a
 negative control that must fail when the check is disabled.
 
@@ -483,6 +484,7 @@ negative control that must fail when the check is disabled.
 | The blind spot mission stops at "Check the twin connection" | The digital twin map is not running, or the Redis address is wrong | Start the digital twin map in the launcher and check that the Redis field in connection settings points to port 6380 of the data stream server |
 | The blind spot patrol never ends | It is a mission that repeats | "End patrol" in the "Watch the last detection times" node details, or stop |
 | "No place from which the blind spot can be seen" | The 360 depth map marks far empty floor as obstacles, so the robot has little room to move | Turn on "Trust map obstacles less" in a blind spot node's details or in the enlarged twin summary map. Real obstacles are stopped by the robot's front camera, so use it only with front camera obstacle detection on |
+| "맵 확정" stays at "Sent, waiting" | The twin runner reads commands only when it saves the map (every 2 minutes by default) and only after it has relocalized | Wait. After 3 minutes the screen says why. A confirm is refused if the map changed after the proposal |
 | A key does nothing | Typing, a mission drives the device, or no broker | Click an empty area, stop the mission, or check the connection |
 | No mission record | Not started from `npm run dev`, or not started | Use `npm run dev` and press "▶ 임무 시작" |
 | Screen is tangled | | "↺ 초기화" twice; device connections stay |
