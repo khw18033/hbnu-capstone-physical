@@ -341,7 +341,7 @@ continuous jog, step size or speed, and a path designer.
 | 객체 탐지 로그, 판단 근거 | Detection results over time and the evidence behind decisions |
 | 장치, 위험 / 제어 / 지표 / 로봇 | Device state and risk, command history, metrics, robot state |
 | 가상 맵 | Unity page or the built-in 2D map, with abnormal points |
-| 트윈 요약 맵 (twin summary map) | Digital twin minimap: the 360 camera at the origin, other cameras, robots, people, blind spots (targets), and the robot's route. The Data stream point map seen from above can be laid underneath ("실물 바탕"); orange hatching marks cells the twin calls obstacles while their points lie near the floor. The enlarged view can confirm or reject the map ("맵 확정") |
+| 트윈 요약 맵 (twin summary map) | Digital twin minimap: the 360 camera at the origin, other cameras, robots, people, moving obstacles (moving objects as brown circles, objects that stopped as dashed circles), blind spots (targets), and the robot's route. The Data stream point map seen from above can be laid underneath ("실물 바탕"); orange hatching marks cells the twin calls obstacles while their points lie near the floor. The enlarged view can confirm or reject the map ("맵 확정") |
 | SAR, SAR 패스 비행, 드론 상태판, RTK 상태 | SAR image, pass flight progress, drone dashboard (arming, mode, altitude, speed, heading, satellites, battery), RTK fix |
 
 #### 9. Drone
@@ -377,7 +377,7 @@ of the repository (one folder per date and run; not committed).
 3. Press "다시보기 닫기" to leave. It also clears a running mission, so do not use it during a run.
 
 Blind spot runs also record the twin summary map (grid, robot position,
-people, planned route) over time. In replay, the time bar and play button
+people, moving obstacles, planned route) over time. In replay, the time bar and play button
 (1, 5, 20, 60x) on the twin summary map show the map and the path travelled at
 that time; clicking a time under "When this node ran" in node details moves the
 map there.
@@ -423,7 +423,7 @@ with an English copy (`*.en.json`). The sentence is what to say or type.
 |---------|-------------------|-------|
 | 문 쪽으로 이동 (to the door) | 저기 문 쪽으로 가 | Scan detection on the data stream |
 | 박스 앞까지 이동 (to the box) | 박스 앞까지 이동해 | Scan detection on the data stream |
-| 고정 카메라 사각지대 탐지 (fixed camera blind spots) | 고정 카메라의 사각지대를 탐지해줘 | Digital twin map on the data stream. The robot moves only on floor the map has already seen and never enters a blind spot: it stops near it, turns toward it (front, then 30° left and right) and waits until the map fills, moving closer when that opens a nearer spot. Repeats until "End patrol" is pressed |
+| 고정 카메라 사각지대 탐지 (fixed camera blind spots) | 고정 카메라의 사각지대를 탐지해줘 | Digital twin map on the data stream. The robot moves only on floor the map has already seen and never enters a blind spot: it stops near it, turns toward it (front, then 30° left and right) and waits until the map fills, moving closer when that opens a nearer spot. A person or moving object on the route makes it stop, and if it does not move away the robot takes another route ("이동 장애물 미리 피하기" avoids them from planning on). Repeats until "End patrol" is pressed |
 | 장치 하나를 @까지 이동 (one device to @) | 장치 하나를 @까지 이동시켜 | `@` is replaced by the target named in the sentence |
 | 장치 두 대를 @까지 이동 (two devices to @) | 장치 두 가지를 @까지 이동시켜 | Second device moves after a person confirms |
 | 장치 두 가지로 이상 탐지 (anomaly detection) | 장치 두 가지로 이상 탐지를 진행해 | |
@@ -456,6 +456,7 @@ npm run history:push     # upload local mission-history/ to a server
 npm run scan:mock        # fake scan desk
 npm run twin:mock -- --person stand   # fake digital twin map (Redis 6390, a person stands on the route)
 npm run twin:mock -- --drift --proposal-every 30   # with floor seen floating and a map confirm proposal every 30 s
+npm run twin:mock -- --mover cart   # with a cart going back and forth and a box that stopped
 ```
 
 Checks: `npm run typecheck`, `npm run build` and 143 `npm run verify:*`
