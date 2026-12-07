@@ -423,7 +423,7 @@ with an English copy (`*.en.json`). The sentence is what to say or type.
 |---------|-------------------|-------|
 | 문 쪽으로 이동 (to the door) | 저기 문 쪽으로 가 | Scan detection on the data stream |
 | 박스 앞까지 이동 (to the box) | 박스 앞까지 이동해 | Scan detection on the data stream |
-| 고정 카메라 사각지대 탐지 (fixed camera blind spots) | 고정 카메라의 사각지대를 탐지해줘 | Digital twin map on the data stream. Repeats until "End patrol" is pressed |
+| 고정 카메라 사각지대 탐지 (fixed camera blind spots) | 고정 카메라의 사각지대를 탐지해줘 | Digital twin map on the data stream. The robot moves only on floor the map has already seen and never enters a blind spot: it stops near it, turns toward it (front, then 30° left and right) and waits until the map fills, moving closer when that opens a nearer spot. Repeats until "End patrol" is pressed |
 | 장치 하나를 @까지 이동 (one device to @) | 장치 하나를 @까지 이동시켜 | `@` is replaced by the target named in the sentence |
 | 장치 두 대를 @까지 이동 (two devices to @) | 장치 두 가지를 @까지 이동시켜 | Second device moves after a person confirms |
 | 장치 두 가지로 이상 탐지 (anomaly detection) | 장치 두 가지로 이상 탐지를 진행해 | |
