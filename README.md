@@ -72,7 +72,21 @@ Pis, drones, 360 camera ──► server_stream_multi_source.py ──► Redis 
   live in its own window. A RealSense uses its own depth; a 360 camera uses a
   depth model (Depth Anything 3). As an experiment, feature matching (ALIKED,
   LightGlue) aligns a robot's camera images to the map and shows the robot's
-  position and path on it.
+  position and path on it; matched robot images also add points to the map.
+  The map keeps a background layer and a moving layer: people and robots are
+  kept out of the background, things that start to move become moving objects,
+  and moved furniture is reported as a change. Blind spots are shown as the
+  expected position error, and Wi-Fi signal (RSSI) is shown as link quality.
+- **Saved maps and records.** The twin map is saved as a folder and picked up
+  again on the next run, even when the camera was moved. Completeness is
+  measured on every save and a confirm is proposed, but only a person confirms
+  a version. Changes get before and now photos with a short description from a
+  vision language model, and people and robots are recorded as anonymous paths
+  for later simulation.
+- **Load-aware placement.** The resource guard rates server load (CPU, GPU,
+  memory, trend over the last minutes) in four levels. When the level rises,
+  placement is computed again with tighter server limits so work moves to
+  other connected devices.
 - **Launchers.** A Windows launcher and a web launcher with views for
   sources, features, overlays, placement, the builder (the whole graph), run
   status, tasks and extensions.
@@ -263,6 +277,12 @@ The same computation from the command line:
 
 The placement rules are in [`ds_resources/placement.py`](ds_resources/placement.py);
 the devices and their roles in [`orchestrator/cluster/nodes.json`](orchestrator/cluster/nodes.json).
+
+While running, the resource guard writes the server load level to Redis
+(`ds_pressure`: normal, caution, warning, critical). When the level changes,
+the run computes the placement again with tighter server limits and moves
+only the tasks whose device changed ([`ds_resources/pressure.py`](ds_resources/pressure.py)).
+`--no-pressure` turns this off.
 
 #### 5. Run status
 
@@ -523,13 +543,71 @@ If automatic placement does not hold, write the pose (4×4) in
 `config/twin_poses.json`. The other sources on the row (robots, drones, other
 cameras) are shown on the map with position and path (experimental). Camera
 models come from the `camera` entry in `config/robots*.json` (Go1 is a
-fisheye); without one a 90° pinhole is assumed. The launcher
+fisheye, 170° lens unrolled to 120°; RoboMaster EP 95°); without one a 90°
+pinhole is assumed. A wrong field of view moves the robot position by more
+than a meter, so check it when adding a robot. The launcher
 side is [`tools/launcher/parts/75_twin.ps1`](tools/launcher/parts/75_twin.ps1)
 and localization is [`ds_resources/twin/localize.py`](ds_resources/twin/localize.py).
 The 3D window needs `requirements/twin-viewer.txt` and robot position needs
 `requirements/twin-match.txt`, each in its own venv (`.venvs/twin`,
 `.venvs/match`). A RealSense map needs the depth sender on pi6
 (`realsense_work/rs_capture.py --serve 8092`).
+
+The map also keeps track of what changes over time
+([`scene_layers.py`](ds_resources/twin/scene_layers.py),
+[`scene_objects.py`](ds_resources/twin/scene_objects.py)). Each pixel of a
+fixed camera has a background depth; something closer for long enough joins
+the background, unless it is a person or a tracked robot. Blobs on the floor
+are tracked as objects with a state (background, staying, moving, mobile
+object) and the evidence for it (person detection, robot position, moved by
+itself, moved again, seen again). Events such as "moved" or "became mobile"
+go to `twin_stream` as kind `objects` and to the "변화 기록" (change log)
+panel of the 3D window. `--no-scene-objects` turns this off.
+
+The map is saved while it runs and at the end
+([`persist.py`](ds_resources/twin/persist.py),
+[`mapstore.py`](ds_resources/twin/mapstore.py)): one folder per map under
+`maps/<zone>/<map_id>/` holds the background points, the per pixel background
+layers, the scene objects, keyframes, and a 2D occupancy grid in the ROS
+map_server format (free space also comes from rays between the camera and the
+points it saw). `--resume` loads the latest map, finds the camera again with
+keyframe matching and says whether the camera stayed, was moved (the map is
+placed again), or is somewhere else (a new map). `--checkpoint-every` sets the
+save interval and `--no-save-map` turns saving off.
+
+The working copy (`work/`) is updated by itself, a confirmed version
+(`versions/vNNNN`) only by a person
+([`mapconfirm.py`](ds_resources/twin/mapconfirm.py)). Every save measures
+completeness (blind spots, cells seen by a source, background layer, how
+stable the layout is). When the map is stable and complete enough, or stops
+getting better, a proposal is written with a picture of what changed since
+the last confirmed version and sent as kind `map_proposal`. Confirm or reject
+with `python -m ds_resources.twin.mapconfirm confirm --zone <zone> --by <name>`
+or from a web page through the Redis stream `twin_map_cmd:<zone>`.
+`--resume confirmed` starts from the last confirmed version.
+
+Changes such as moved furniture become event cards
+([`events.py`](ds_resources/twin/events.py)): a before and now photo pair and
+the numbers behind the decision (depth change, distance moved, area) in the
+map folder's `events.jsonl`. People get no photo. A worker
+([`vision/twin_vlm_notes.py`](vision/twin_vlm_notes.py)) adds a short
+description of each pair with Qwen3-VL. It only describes and never decides,
+waits when the server load level is high, and sends at most six notes a minute
+as kind `event_note`.
+
+People and robots are recorded as paths in the map folder's `tracks/`
+([`tracks.py`](ds_resources/twin/tracks.py)). Vision tracking, moving scene
+objects and robot positions are joined into one path per person or robot.
+Only position and motion are kept, never images; person ids are new on every
+run, and person paths are deleted after 30 days while the statistics (where
+people stay, where they come and go, walking speed, busy hours) are kept.
+`python -m ds_resources.twin.tracks summary --png heat.png` prints them and
+draws a heat map. `--no-tracks` turns this off.
+
+Other options of the twin run: `--wifi <device>` reads Wi-Fi signal and shows
+link quality and weak zones, `--coverage-every` shows how well each floor cell
+is seen (the expected position error), and `--no-robot-points` keeps robot
+images for position only.
 
 Each fixed camera is one provider
 ([`ds_resources/twin/providers/`](ds_resources/twin/providers/)) writing the
@@ -550,6 +628,7 @@ same map contract (`twin_stream`)
 | External feature pack not running | `state/logs/cpu-<feature>.device@<source>-*.log`, Redis `ext_telemetry:<pack>:<source>` | Run one frame with `extensions test <pack>` |
 | "라이선스 동의가 필요합니다" (license consent needed) | `licenses` in `extensions check <pack> --json` | Check the terms, then `install --accept-license` or the launcher's consent dialog |
 | Twin map "깊이 송출을 켜지 못함" (depth sender failed) | Last line of the twin window, `/tmp/ds_rgbd_serve.log` on the Pi | The runner starts the RealSense depth sender (`realsense_work/rs_capture.py --serve 8092`) over an SSH key. Without a key, start it on the Pi (`DS_PI_USER` sets the user) |
+| `--resume` starts a new map ("못 찾음", not found) | Is the camera in the same room? Was the floor found? | Too few keyframe matches (three agreeing fixes are needed). Run longer, or start a new map when the room really changed |
 | 3D window does not open | Is there `.venvs/twin/`? | Install `requirements/twin-viewer.txt` separately, or drop `--viewer` to build the map only |
 | Launcher seems stuck | `/tmp/ds_launcher/*.pid`, the last lines of each window (data server, orchestrator) | Reopen the launcher; it picks up what is running |
 

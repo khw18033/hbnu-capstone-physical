@@ -151,7 +151,9 @@ class SceneObjects:
     # ---------------------------------------------------------------- 안쪽
     def _ev(self, t, kind, o, **kw):
         e = {"t": t, "type": kind, "id": o["id"], "xy": [round(float(v), 2) for v in o["xy"]],
-             "cls": o.get("cls"), "evidence": list(o["evidence"])}
+             "cls": o.get("cls"), "evidence": list(o["evidence"]),
+             "area": round(float(o.get("area", 0.0)), 3), "zmax": round(float(o.get("zmax", 0.0)), 2),
+             "moved": round(float(o.get("moved", 0.0)), 2)}     # 사건 카드(events.py) 숫자 근거
         e.update(kw)
         return e
 
@@ -300,3 +302,66 @@ class SceneObjects:
         return [{"id": o["id"], "state": o["state"], "xy": [round(float(v), 2) for v in o["xy"]],
                  "cls": o.get("cls"), "moved_m": round(o["moved"], 2), "area_m2": round(o["area"], 2),
                  "since": o["t0"], "evidence": o["evidence"]} for o in self.objs.values() if o["alive"]]
+
+    # ---------------------------------------------------------------- 저장 · 불러오기
+    def export_state(self, now):
+        """물체 · settled · next_id · removals → JSON 으로 쓸 수 있는 dict. 시간은 now 기준 상대값(초, 음수=과거)."""
+        def rel(t):
+            return float(t) - float(now)
+
+        objs = []
+        for o in self.objs.values():
+            d = {}
+            for k, v in o.items():
+                if k in ("t", "t0"):
+                    d[k] = rel(v)
+                elif k == "path":
+                    d[k] = [[rel(p[0])] + [float(x) for x in p[1:]] for p in v[-200:]]
+                elif k == "cells":
+                    d[k] = sorted(int(c) for c in v)
+                else:
+                    d[k] = _jsonable(v)
+            objs.append(d)
+        return {"objs": objs, "next_id": int(self.next_id), "person_aware": bool(self.person_aware),
+                "settled": [dict(_jsonable(r), t=rel(r["t"])) for r in self.settled],
+                "removals": [dict(_jsonable(r), t=rel(r["t"])) for r in self.removals]}
+
+    def load_state(self, d, now):
+        """export_state 결과를 now 기준으로 되살린다 (사건 목록은 비운 채)."""
+        def ab(t):
+            return float(now) + float(t)
+
+        self.objs, self.events = {}, []
+        for s in d.get("objs") or []:
+            o = dict(s)
+            o["t"], o["t0"] = ab(s.get("t", 0.0)), ab(s.get("t0", s.get("t", 0.0)))
+            for k in ("xy", "start"):
+                if s.get(k) is not None:
+                    o[k] = np.asarray(s[k], float)
+            o["path"] = [(ab(p[0]), *[float(x) for x in p[1:]]) for p in s.get("path") or []]
+            o["cells"] = set(int(c) for c in s.get("cells") or [])
+            o["evidence"] = list(s.get("evidence") or [])
+            o["id"] = int(s["id"])
+            self.objs[o["id"]] = o
+        self.settled = [dict(r, t=ab(r["t"]), xy=np.asarray(r["xy"], float)) for r in d.get("settled") or []]
+        self.removals = [dict(r, t=ab(r["t"]), xy=np.asarray(r["xy"], float)) for r in d.get("removals") or []]
+        self.next_id = max([int(d.get("next_id", 1))] + [i + 1 for i in self.objs])
+        self.person_aware = bool(d.get("person_aware", False))
+        return len(self.objs)
+
+
+def _jsonable(v):
+    """numpy · 집합 · 튜플을 JSON 으로 쓸 수 있게."""
+    if isinstance(v, dict):
+        return {str(k): _jsonable(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple, set)):
+        return [_jsonable(x) for x in (sorted(v) if isinstance(v, set) else v)]
+    if isinstance(v, np.ndarray):
+        return v.tolist()
+    if isinstance(v, np.bool_):
+        return bool(v)
+    if isinstance(v, np.integer):
+        return int(v)
+    if isinstance(v, np.floating):
+        return float(v)
+    return v

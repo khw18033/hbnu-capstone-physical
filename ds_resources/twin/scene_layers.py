@@ -130,3 +130,25 @@ class PixelLayers:
         keep = np.zeros(n, bool)
         keep[1:] = st[1:, cv2.CC_STAT_AREA] >= self.min_blob
         return keep[lab]
+
+    # ---- 저장 · 불러오기 ------------------------------------------------------
+    def export_state(self):
+        """배경 깊이 B · 배경 색 C 만 (후보 · 막기 같은 잠깐 상태는 저장하지 않는다)."""
+        return {"shape": tuple(int(v) for v in self.B.shape), "B": self.B.copy(), "C": self.C.copy()}
+
+    def load_state(self, d):
+        """export_state 결과로 B · C 를 되살리고 잠깐 상태는 처음으로. 크기가 다르면 싣지 않는다 → 실었나"""
+        B = np.asarray(d.get("B"), np.float32) if d.get("B") is not None else None
+        C = np.asarray(d.get("C"), np.uint8) if d.get("C") is not None else None
+        if B is None or B.shape != self.B.shape or (C is not None and C.shape != self.C.shape):
+            return False
+        h, w = self.B.shape
+        self.B = B.copy()
+        self.C = C.copy() if C is not None else np.zeros((h, w, 3), np.uint8)
+        self.last_d, self.scale = None, 1.0
+        self.blk_t = np.full((h, w), -1e18)
+        for name, dt in (("cnt", np.int16), ("cand", np.float32), ("since", np.float64), ("cand_blk", bool),
+                         ("far", np.int16), ("far_d", np.float32), ("changed", bool), ("cleared", bool),
+                         ("removed_depth", np.float32)):
+            setattr(self, name, np.zeros((h, w), dt))
+        return True

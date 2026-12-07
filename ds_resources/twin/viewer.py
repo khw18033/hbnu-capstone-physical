@@ -176,7 +176,11 @@ TRACK_LIFT_M = 0.03     # 궤적 선을 바닥 점에 묻히지 않게 살짝 �
 
 #: kind 별 그리기 모듈 — 늦게 import 해 log(rr, msg) 또는 log(rr, msg, t) 를 부른다. 없으면 건너뜀
 DRAWERS = {"coverage": "ds_resources.twin.viewer_coverage", "zones": "ds_resources.twin.viewer_zones",
-           "wifi": "ds_resources.twin.viewer_wifi", "objects": "ds_resources.twin.viewer_objects"}
+           "wifi": "ds_resources.twin.viewer_wifi", "objects": "ds_resources.twin.viewer_objects",
+           "event_note": "ds_resources.twin.viewer_objects",     # VLM 설명 — 같은 변화 기록 글 칸에
+           "map_proposal": "ds_resources.twin.viewer_objects",   # 맵 확정 제안 · 결과 (mapflow.py)
+           "map_confirmed": "ds_resources.twin.viewer_objects",
+           "track_stats": "ds_resources.twin.viewer_tracks"}     # 궤적 통계 열지도 (tracks.stats_message)
 _drawer_cache: dict = {}
 
 

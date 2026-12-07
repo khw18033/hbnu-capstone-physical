@@ -494,6 +494,7 @@ class Provider:
             try:
                 m = c["mask_fn"](img)
                 if m is not None:
+                    v["person_mask"] = m                   # 사건 카드(events.py)가 사람 물체 사진을 남기지 않게
                     blk = m if m.shape[:2] == (h, w) else cv2.resize(m.astype(np.uint8), (w, h),
                                                                      interpolation=cv2.INTER_NEAREST) > 0
             except Exception:  # noqa: BLE001 — 가리기 실패는 막지 않을 뿐

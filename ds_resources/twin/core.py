@@ -57,6 +57,7 @@ class TwinMap:
         self._poses: dict[str, dict] = {}
         self._frames = 0
         self._points_in = 0
+        self._base = None       # 고정 바탕 (불러온 배경) — clear() 뒤에도 다시 싣는다
 
     # ---- 쌓기 -------------------------------------------------------------
     def clear(self):
@@ -66,6 +67,8 @@ class TwinMap:
         for name in ("_sum", "_rgb", "_npts", "_hits", "_src", "_emitted", "_has_color"):
             getattr(self, name)[:self._n] = 0
         self._n = 0
+        if self._base is not None:              # 고정 바탕은 비우지 않는다 (불러온 배경 지도)
+            self._insert(**self._base)
 
     def _grow(self, need):
         cap = len(self._npts)
@@ -137,6 +140,94 @@ class TwinMap:
             self._rgb[idx] += rgb
             self._has_color[idx] = True
         return int(((self._hits[idx] >= self.min_hits) & ~before).sum())
+
+    # ---- 저장 · 불러오기 ------------------------------------------------------
+    def _insert(self, xyz, rgb=None, hits=None, npts=None, src=None, srcs=None, has_color=None):
+        """복셀 평균 위치 · 색 · 본 장 수를 그대로 싣는다 (이미 있는 복셀이면 더한다). → 실은 복셀 수"""
+        xyz = np.asarray(xyz, np.float64).reshape(-1, 3)
+        n = len(xyz)
+        if not n:
+            return 0
+        npts = np.ones(n, np.int64) if npts is None else np.maximum(np.asarray(npts, np.int64).reshape(-1), 1)
+        hits = np.full(n, self.min_hits, np.int32) if hits is None else np.asarray(hits, np.int32).reshape(-1)
+        srcs = list(srcs) if srcs else ["base"]
+        src = np.zeros(n, np.int64) if src is None else np.asarray(src, np.int64).reshape(-1)
+        sid = np.array([self._src_id(str(srcs[i])) if 0 <= i < len(srcs) else self._src_id("base")
+                        for i in range(max(len(srcs), int(src.max()) + 1 if n else 0))], np.int16)
+        keys = _pack(np.floor(xyz / self.voxel_m))
+        idx = np.fromiter((self._index.get(k, -1) for k in keys.tolist()), dtype=np.int64, count=n)
+        new = idx < 0
+        # 같은 칸이 두 번 나오면 (드묾) 앞의 것에 더한다
+        uk, first = np.unique(keys[new], return_index=True)
+        nn = len(uk)
+        if nn:
+            self._grow(self._n + nn)
+            ids = np.arange(self._n, self._n + nn)
+            self._index.update(zip(uk.tolist(), ids.tolist()))
+            self._src[ids] = sid[src[np.flatnonzero(new)[first]]]
+            self._n += nn
+            idx[new] = np.fromiter((self._index[k] for k in keys[new].tolist()), dtype=np.int64, count=int(new.sum()))
+        w = npts[:, None].astype(np.float64)
+        np.add.at(self._sum, idx, xyz * w)
+        np.add.at(self._npts, idx, npts)
+        np.add.at(self._hits, idx, hits)
+        if rgb is not None:
+            col = np.ones(n, bool) if has_color is None else np.asarray(has_color, bool).reshape(-1)
+            c = np.asarray(rgb, np.float64).reshape(-1, 3)
+            np.add.at(self._rgb, idx[col], c[col] * w[col])
+            self._has_color[idx[col]] = True
+        return nn
+
+    def export_state(self):
+        """확정 복셀 상태 (평균 위치 · 색 · 본 장 수 · 점 수 · 소스) → dict (numpy 배열)."""
+        ids = self._confirmed()
+        xyz, rgb, src = self.voxels(ids)
+        return {"voxel_m": self.voxel_m, "zone": self.zone, "map_id": self.map_id, "min_hits": self.min_hits,
+                "seq": self.seq, "xyz": xyz, "rgb": rgb, "hits": self._hits[ids].astype(np.int32),
+                "npts": self._npts[ids].astype(np.int64), "src": src.astype(np.int16),
+                "has_color": self._has_color[ids].copy(), "srcs": list(self._srcs),
+                "poses": {k: dict(v) for k, v in self._poses.items()}}
+
+    def load_state(self, d, *, base=False):
+        """export_state 결과를 싣는다 (지금 복셀은 비운다). base=True 면 고정 바탕으로 — clear() 뒤에도 남는다.
+        본 장 수는 min_hits 이상으로 올려 실은 복셀이 모두 확정으로 센다. → 실은 복셀 수"""
+        h = d.get("hits")
+        hits = np.maximum(np.zeros(len(d["xyz"]), np.int32) if h is None else np.asarray(h, np.int32), self.min_hits)
+        for k, v in (d.get("poses") or {}).items():
+            self._src_id(k)
+            self._poses[k] = dict(v)
+        if base:
+            return self.set_base(d["xyz"], d.get("rgb"), hits, d.get("srcs"), src=d.get("src"),
+                                 npts=d.get("npts"), has_color=d.get("has_color"))
+        self.clear()
+        return self._insert(d["xyz"], d.get("rgb"), hits, d.get("npts"), d.get("src"), d.get("srcs"), d.get("has_color"))
+
+    def set_base(self, xyz, rgb=None, hits=None, src_names=None, *, src=None, npts=None, has_color=None):
+        """고정 바탕 층 (불러온 배경 지도). clear() 가 지우지 않고 다시 싣는다 — 바탕 복셀은 늘 확정.
+        src_names: 소스 이름 목록 (src 가 그 번호), 또는 점마다 이름 (src 없을 때). xyz=None 이면 바탕을 뗀다."""
+        if xyz is None:
+            self._base = None
+            self.clear()
+            return 0
+        xyz = np.asarray(xyz, np.float32).reshape(-1, 3)
+        n = len(xyz)
+        if src is None and src_names is not None and len(src_names) == n and n > 1:
+            srcs, src = np.unique(np.asarray(src_names, str), return_inverse=True)
+            srcs = srcs.tolist()
+        else:
+            srcs = list(src_names) if src_names is not None else ["base"]
+        hits = np.full(n, self.min_hits, np.int32) if hits is None else \
+            np.maximum(np.asarray(hits, np.int32).reshape(-1), self.min_hits)
+        self._base = {"xyz": xyz, "rgb": None if rgb is None else np.asarray(rgb, np.uint8).reshape(-1, 3),
+                      "hits": hits, "npts": None if npts is None else np.asarray(npts, np.int64).reshape(-1),
+                      "src": None if src is None else np.asarray(src, np.int64).reshape(-1), "srcs": srcs,
+                      "has_color": None if has_color is None else np.asarray(has_color, bool).reshape(-1)}
+        self.clear()
+        return self.count()
+
+    def base_count(self):
+        """고정 바탕 복셀 수 (없으면 0)."""
+        return 0 if self._base is None else len(self._base["xyz"])
 
     # ---- 내기 -------------------------------------------------------------
     def _confirmed(self):

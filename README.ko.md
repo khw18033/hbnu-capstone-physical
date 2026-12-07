@@ -46,7 +46,14 @@ k3s 로 띄운다.
   따라가는 명령을 로봇의 공통 프로토콜로 적어 보여 준다. 명령은 보내지 않는다.
 - **디지털 트윈 지도.** 고정 카메라 하나로 방의 3D 지도를 만들고 새 창에서 실시간으로 보여 준다. RealSense 는 카메라
   깊이를, 360 카메라는 깊이 모델(Depth Anything 3)을 쓴다. 실험 기능으로, 특징점 매칭(ALIKED, LightGlue)으로 로봇 카메라
-  영상을 지도에 맞춰 로봇의 위치와 이동 경로를 지도 위에 표시한다.
+  영상을 지도에 맞춰 로봇의 위치와 이동 경로를 지도 위에 표시하고, 맞춘 로봇 영상으로 지도 점도 더한다. 지도는 배경 층과
+  움직임 층을 따로 둔다. 사람과 로봇은 배경에 넣지 않고, 움직이기 시작한 것은 이동 물체로, 옮겨진 가구는 변화로 알린다.
+  사각지대는 예상 위치 오차로, Wi-Fi 신호(RSSI)는 연결 품질로 보여 준다.
+- **맵 저장과 기록.** 트윈 지도를 폴더로 저장하고 다음 실행에서 이어 쓴다. 카메라가 옮겨졌어도 다시 찾아 놓는다. 저장할
+  때마다 완성도를 재서 확정을 제안하지만, 확정은 사람만 한다. 변화는 전과 지금 사진에 비전 언어 모델의 짧은 설명을 붙여
+  남기고, 사람과 로봇의 움직임은 나중의 시뮬레이션을 위해 익명 궤적으로 쌓는다.
+- **부하를 보는 배치.** 자원 지킴이가 서버 부하(CPU, GPU, 메모리, 최근 몇 분의 추세)를 네 단계로 매긴다. 단계가 오르면
+  서버 한도를 줄여 배치를 다시 계산해, 연결된 다른 기기로 일을 옮긴다.
 - **런처.** Windows 런처와 웹 런처. 소스, 기능, 오버레이, 배치, 빌더(전체 연결 그림), 실행 상태, 작업, 확장 화면.
 
 ## 저장소 구성
@@ -212,6 +219,10 @@ Windows 런처는 [`tools/launcher/launcher.ps1`](tools/launcher/launcher.ps1)�
 
 배치 규칙은 [`ds_resources/placement.py`](ds_resources/placement.py), 기기 목록과 역할은
 [`orchestrator/cluster/nodes.json`](orchestrator/cluster/nodes.json) 이다.
+
+실행 중에는 자원 지킴이가 서버 부하 단계(정상, 주의, 경고, 위험)를 Redis(`ds_pressure`)에 적는다. 단계가 바뀌면 서버 한도를
+줄여 배치를 다시 계산하고, 기기가 바뀐 작업만 옮긴다([`ds_resources/pressure.py`](ds_resources/pressure.py)).
+`--no-pressure` 로 끈다.
 
 #### 5. 실행 상태
 
@@ -436,11 +447,43 @@ powershell -NoProfile -ExecutionPolicy Bypass -STA -Command "$env:DS_LAUNCHER_SE
 뜬다. 첫 고정 카메라(`cam360` 이 있으면 `cam360`)가 지도 좌표를 정하고, 나머지 고정 카메라는 특징점 매칭으로 그 지도에 놓아 같은
 지도에 더한다([`ds_resources/twin/multi.py`](ds_resources/twin/multi.py)). 자동으로 맞지 않으면 `config/twin_poses.json` 에
 자세(4×4)를 적는다. 같은 줄의 나머지 소스(로봇, 드론, 다른 카메라)는 지도 위에 위치와 지나온 길을 표시한다(실험). 카메라 모델은
-`config/robots*.json` 의 `camera` 칸이고(Go1 은 어안), 없으면 화각 90° 원근으로 본다. 런처 쪽은
+`config/robots*.json` 의 `camera` 칸이고(Go1 은 어안 170° 를 120° 로 펼침, RoboMaster EP 는 95°), 없으면 화각 90° 원근으로
+본다. 화각이 틀리면 로봇 위치가 1 m 넘게 어긋나므로 로봇을 더할 때 확인한다. 런처 쪽은
 [`tools/launcher/parts/75_twin.ps1`](tools/launcher/parts/75_twin.ps1), 위치 특정은
 [`ds_resources/twin/localize.py`](ds_resources/twin/localize.py)다. 3D 창은 `requirements/twin-viewer.txt`, 로봇 위치는
 `requirements/twin-match.txt` 를 따로 깐다(`.venvs/twin`, `.venvs/match`). RealSense 지도는 pi6 에서 깊이 송출
 (`realsense_work/rs_capture.py --serve 8092`)이 돌아야 한다.
+
+지도는 시간에 따른 변화도 따라간다([`scene_layers.py`](ds_resources/twin/scene_layers.py),
+[`scene_objects.py`](ds_resources/twin/scene_objects.py)). 고정 카메라의 화소마다 배경 깊이를 두고, 더 가까운 것이 오래
+머물면 배경이 된다. 다만 사람이나 위치를 아는 로봇은 배경이 되지 않는다. 바닥 위 덩어리는 물체로 따라가며 상태(배경, 머묾,
+이동 중, 이동 물체)와 근거(사람 탐지, 로봇 위치, 혼자 이동, 반복 이동, 다시 봄)를 붙인다. "옮겨짐", "이동 물체로" 같은 사건은
+`twin_stream` 의 kind `objects` 와 3D 창의 "변화 기록" 칸에 나온다. `--no-scene-objects` 로 끈다.
+
+지도는 실행 중에, 그리고 끝날 때 저장된다([`persist.py`](ds_resources/twin/persist.py),
+[`mapstore.py`](ds_resources/twin/mapstore.py)). 맵마다 `maps/<zone>/<map_id>/` 폴더 하나에 배경 점, 화소별 배경 층, 장면
+물체, 키프레임, ROS map_server 형식의 2D 이동 지도가 들어간다(빈 곳은 카메라와 본 점 사이의 광선으로도 채운다). `--resume`
+은 가장 최근 맵을 불러 키프레임 매칭으로 카메라를 다시 찾고, 카메라가 그대로인지, 옮겨졌는지(지도를 다시 놓음), 다른 곳인지(새
+맵)를 알린다. `--checkpoint-every` 는 저장 간격, `--no-save-map` 은 저장을 끈다.
+
+작업본(`work/`)은 저절로 갱신되고, 확정 판(`versions/vNNNN`)은 사람만 만든다([`mapconfirm.py`](ds_resources/twin/mapconfirm.py)).
+저장할 때마다 완성도(사각지대, 소스가 본 칸, 배경 층, 배치 안정성)를 잰다. 지도가 안정되고 충분히 채워지면, 또는 더
+나아지지 않으면 마지막 확정 판과 달라진 곳 그림과 함께 제안을 쓰고 kind `map_proposal` 로 알린다. 확정과 거절은
+`python -m ds_resources.twin.mapconfirm confirm --zone <zone> --by <이름>` 또는 웹 페이지에서 Redis 스트림
+`twin_map_cmd:<zone>` 으로 한다. `--resume confirmed` 는 마지막 확정 판에서 시작한다.
+
+옮겨진 가구 같은 변화는 사건 카드가 된다([`events.py`](ds_resources/twin/events.py)). 전과 지금 사진 한 쌍과 판단의 근거
+숫자(깊이 차, 이동 거리, 면적)를 맵 폴더의 `events.jsonl` 에 남긴다. 사람은 사진을 남기지 않는다. 작업자
+([`vision/twin_vlm_notes.py`](vision/twin_vlm_notes.py))가 Qwen3-VL 로 사진 쌍마다 짧은 설명을 붙인다. 설명만 하고 판정은 하지
+않으며, 서버 부하 단계가 높으면 미루고, kind `event_note` 는 1분에 6건까지만 낸다.
+
+사람과 로봇은 맵 폴더의 `tracks/` 에 궤적으로 쌓인다([`tracks.py`](ds_resources/twin/tracks.py)). 비전 추적, 움직이는 장면
+물체, 로봇 위치를 사람이나 로봇마다 궤적 하나로 잇는다. 위치와 움직임만 남기고 영상은 남기지 않는다. 사람 번호는 실행마다
+새로 매기고, 사람 궤적은 30일 뒤 지우며, 통계(머무는 곳, 드나드는 곳, 걷는 속도, 붐비는 시간)는 남긴다.
+`python -m ds_resources.twin.tracks summary --png heat.png` 로 요약과 열지도를 본다. `--no-tracks` 로 끈다.
+
+트윈 실행의 다른 선택: `--wifi <기기>` 는 Wi-Fi 신호를 읽어 연결 품질과 약한 구역을, `--coverage-every` 는 바닥 칸마다 얼마나
+잘 보이는지(예상 위치 오차)를 보여 준다. `--no-robot-points` 는 로봇 영상을 위치에만 쓴다.
 
 고정 카메라마다 Provider 하나([`ds_resources/twin/providers/`](ds_resources/twin/providers/))가 같은 지도 계약(`twin_stream`)을
 쓴다([`docs/디지털_트윈_지도.md`](docs/디지털_트윈_지도.md)).
@@ -459,6 +502,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -STA -Command "$env:DS_LAUNCHER_SE
 | 외부 기능 팩이 안 돔 | `state/logs/cpu-<기능>.device@<소스>-*.log`, Redis `ext_telemetry:<팩>:<소스>` | `extensions test <팩>` 으로 한 장만 돌려 본다 |
 | "라이선스 동의가 필요합니다" | `extensions check <팩> --json` 의 `licenses` | 조건을 확인한 뒤 `install --accept-license` 또는 런처 동의 창 |
 | 트윈 지도 "깊이 송출을 켜지 못함" | 트윈 창의 마지막 줄, 파이의 `/tmp/ds_rgbd_serve.log` | RealSense 깊이 송출(`realsense_work/rs_capture.py --serve 8092`)은 러너가 SSH 키로 켠다. 키가 없으면 파이에서 직접 켠다 (`DS_PI_USER` 로 사용자 변경) |
+| `--resume` 이 새 맵으로 시작("못 찾음") | 카메라가 같은 방에 있는지, 바닥을 찾았는지 | 키프레임 매칭이 모자람(서로 맞는 답 3개가 필요). 더 오래 돌리거나, 방이 정말 바뀌었으면 새 맵으로 |
 | 3D 창이 안 뜸 | `.venvs/twin/` 이 있는지 | `requirements/twin-viewer.txt` 를 따로 깐다. 창 없이 `--viewer` 를 빼고 지도만 |
 | 런처가 멈춘 것 같음 | `/tmp/ds_launcher/*.pid`, 각 창(데이터 서버, 오케스트레이터)의 마지막 줄 | 런처를 다시 열면 실행 중인 것을 이어받는다 |
 

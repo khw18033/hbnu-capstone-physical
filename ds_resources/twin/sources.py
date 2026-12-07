@@ -102,6 +102,12 @@ def replay(folder, *, limit=None):
             ts = int(r["sensor_ts_ms"])
         elif r.get("host_ts"):
             ts = int(float(r["host_ts"]) * 1000)
+        elif r.get("received_at"):                   # 데이터 서버 녹화 (frames.jsonl) — 받은 시각
+            try:
+                from datetime import datetime
+                ts = int(datetime.fromisoformat(r["received_at"]).timestamp() * 1000)
+            except ValueError:
+                ts = int(r.get("ts_ms", i))
         else:
             ts = int(r.get("ts_ms", i))
         yield {"color_bgr": color, "depth_m": depth, "ts_ms": ts, "n": int(r.get("n", i)),

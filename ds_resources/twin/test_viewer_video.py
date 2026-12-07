@@ -361,3 +361,69 @@ def test_objects_drawer_logs_dynamic_states_and_changes():
     vo.log(RR(), msg)
     assert {"map/dynamic/cam360", "map/objects/이동 물체/ring", "map/objects/이동 물체/label", "map/changes", "changes"} <= set(calls)
     assert "옮겨짐 #4" in vo.LOG[0]
+
+
+def test_event_note_goes_under_its_event_and_on_the_map():
+    """kind event_note — VLM 설명이 변화 기록의 그 사건 줄 아래 · 지도 위 이름표(map/changes/notes)로"""
+    from ds_resources.twin import viewer_objects as vo
+    assert V.DRAWERS["event_note"] == "ds_resources.twin.viewer_objects"
+    vo.LOG.clear(); vo.NOTES.clear(); vo.EID_LINE.clear()
+    rr = RR()
+    vo.log(rr, {"kind": "objects", "source": "cam360", "objects": [],
+                "changes": [{"type": "옮겨짐", "id": 4, "eid": "m1-e1", "xy": [3, 1], "frm": [1, 1], "evidence": []},
+                            {"type": "배경이 됨", "id": 5, "eid": "m1-e2", "xy": [0, 2], "evidence": []}]})
+    assert "배경이 됨 #5" in vo.LOG[0] and "옮겨짐 #4" in vo.LOG[1]
+    vo.log(rr, {"kind": "event_note", "eid": "m1-e1", "type": "옮겨짐", "xy": [3, 1], "text": "의자가 오른쪽으로 옮겨졌습니다."})
+    assert "옮겨짐 #4" in vo.LOG[1] and vo.LOG[2] == "    설명: 의자가 오른쪽으로 옮겨졌습니다."
+    assert "map/changes/notes" in rr.paths("Points3D")
+    # eid 를 모르는 설명 — 종류 · 자리와 함께 맨 위에
+    vo.log(rr, {"kind": "event_note", "eid": "other", "type": "나타남", "xy": [0.5, 0.5], "text": "알 수 없음"})
+    assert "설명: 나타남 (0.5, 0.5) — 알 수 없음" in vo.LOG[0]
+    assert rr.logged[-1][0] == "changes" and rr.logged[-1][1][0] == "TextDocument"
+    # objects 사건엔 eid 가 없다 — 설명의 종류 · 물체 번호로 그 줄을 찾는다
+    vo.log(rr, {"kind": "objects", "source": "cam360", "objects": [],
+                "changes": [{"type": "옮겨짐", "id": 9, "xy": [2, 2], "frm": [1, 2], "evidence": []}]})
+    vo.log(rr, {"kind": "event_note", "eid": "m1-e7", "type": "옮겨짐", "id": 9, "xy": [2, 2], "text": "상자가 옮겨졌습니다."})
+    assert "옮겨짐 #9" in vo.LOG[0] and vo.LOG[1] == "    설명: 상자가 옮겨졌습니다."
+    # 창의 _dispatch 로도 같은 모듈에 간다
+    assert V._dispatch(rr, {"kind": "event_note", "eid": "x", "type": "옮겨짐", "xy": [1, 1], "text": "상자가 없어졌습니다."})
+    vo.LOG.clear(); vo.NOTES.clear(); vo.EID_LINE.clear()
+
+
+def test_map_proposal_and_confirm_lines():
+    """kind map_proposal · map_confirmed — 변화 기록 맨 위에 ★ 줄"""
+    from ds_resources.twin import viewer_objects as vo
+    vo.LOG.clear()
+    rr = RR()
+    assert V._dispatch(rr, {"kind": "map_proposal", "map_id": "g-1", "reason": ["완성도 82%"],
+                            "diff": {"unknown_to_known_m2": 3.2, "free_to_occ_m2": 0.4}})
+    assert "맵 확정 제안 (g-1): 완성도 82%" in vo.LOG[0] and "새로 앎 3.2" in vo.LOG[0]
+    V._dispatch(rr, {"kind": "map_confirmed", "ok": True, "cmd": "confirm", "map_id": "g-1", "version": "v0001", "by": "kim"})
+    assert "맵 확정: g-1 v0001 (kim)" in vo.LOG[0]
+    V._dispatch(rr, {"kind": "map_confirmed", "ok": False, "error": "제안 뒤 지도가 바뀜"})
+    assert "거절: 제안 뒤 지도가 바뀜" in vo.LOG[0]
+    vo.LOG.clear()
+
+
+def test_track_stats_drawer():
+    from ds_resources.twin import tracks as tk
+    st = {"heat_m": 0.25, "gate_m": 0.5, "kinds": {
+        "person": {"tracks": 3, "seconds": 90.0, "len_m": 12.0, "occupy": {"0,0": 30.0, "4,2": 600.0, "1,0": 2.0},
+                   "dwell": {"4,2": 500.0}, "enter": {"0,0": 3}, "exit": {"2,1": 2}, "speed_hist": [0] * 31,
+                   "hour": [0] * 24},
+        "robot": {"tracks": 1, "occupy": {"8,8": 10.0}}}}
+    msg = tk.stats_message(st, "lab", "m1")
+    rr = RR()
+    assert V._dispatch(rr, msg) is True
+    assert rr.logged[0][0] == "map/tracks" and rr.logged[0][1][0] == "Clear"
+    paths = rr.paths("Points3D")
+    assert paths == ["map/tracks/heat/person", "map/tracks/dwell/person", "map/tracks/gates/person",
+                     "map/tracks/heat/robot"]
+    heat = [x for p, x in rr.logged if p == "map/tracks/heat/person"][0]
+    pts, kw = heat[1][0], heat[2]
+    assert pts[0] == [1.125, 0.625, 0.02] and kw["radii"] == 0.125
+    assert kw["colors"][0] != kw["colors"][-1]                             # log 초 색
+    dw = [x for p, x in rr.logged if p == "map/tracks/dwell/person"][0]
+    assert "머묾 8분" in dw[2]["labels"][0]
+    g = [x for p, x in rr.logged if p == "map/tracks/gates/person"][0]
+    assert sorted(g[2]["labels"]) == ["들어옴 0 · 나감 2", "들어옴 3 · 나감 0"]

@@ -98,3 +98,6 @@ weights/
 *_ncnn_model/
 *.ply
 *.rrd
+
+# 디지털 트윈 맵 묶음 (twin_map/1) — 실행마다 저장
+/maps/

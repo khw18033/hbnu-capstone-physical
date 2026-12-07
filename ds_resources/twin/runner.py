@@ -167,9 +167,26 @@ def run(args, log=print):
               or getattr(prov, "default_source", None) or args.provider)
     up_hint = getattr(prov, "floor_up_hint", geometry.UP_HINT_OPTICAL)
 
-    tmap = TwinMap(voxel_m=args.voxel, zone=args.zone, map_id=args.map_id,
+    # ---- 맵 묶음 (twin_map/1): 이어 쓰기 · 중간 저장 (persist.py, mapstore.py)
+    from ds_resources.twin import mapstore, persist
+    maps_root = getattr(args, "maps_dir", None) or os.environ.get("DS_TWIN_MAPS") or persist.DEFAULT_ROOT
+    pkg = persist.open_resume(getattr(args, "resume", None), maps_root, args.zone, log=log)
+    if pkg is not None and not pkg.keyframes:
+        log("불러온 맵에 키프레임이 없어 카메라 자리를 확인할 수 없다 — 새 맵으로 시작")
+        pkg = None
+    map_id = args.map_id or ((pkg.manifest or {}).get("map_id") if pkg is not None else None)
+    tmap = TwinMap(voxel_m=args.voxel, zone=args.zone, map_id=map_id,
                    min_hits=1 if fusion != "none" else args.min_hits, max_range_m=args.max_range)
+    reloc_st = {"r": None, "T_level": None, "at": 0.0, "done": pkg is None, "status": None}
+    ckpt = mapstore.Checkpointer(getattr(args, "checkpoint_every", 120.0) if getattr(args, "save_map", True) else 0)
+    cur_frame = [None]
     pub = Publisher(args.redis, args.zone, source, log=log)
+    from collections import deque as _deque
+    trk = {"rec": None, "feeds": None, "map_id": None, "robot_q": _deque(maxlen=2000), "stats_at": time.time()}
+    flow = None                      # 완성도 → 확정 제안 → 사람 확정 (mapflow.py) — 자동 확정은 없다
+    if getattr(args, "save_map", True) and getattr(args, "map_proposals", True):
+        from ds_resources.twin.mapflow import MapFlow
+        flow = MapFlow(maps_root, args.zone, pub.send, redis=pub.r, log=log)
     loc = None                       # 위치 특정 (실험) — 로봇(--localize 이름=주소 …)과 둘째 이후 고정 카메라(--also)
     extras = []
     if getattr(args, "also", None):
@@ -181,7 +198,11 @@ def run(args, log=print):
     if getattr(args, "localize", None) or extras:
         from ds_resources.twin import localize as lz
         robots = dict(x.split("=", 1) for x in (args.localize or []) if "=" in x)
-        loc = lz.RobotLocalizer(robots, publish=lambda m: pub.send(dict(m, zone=args.zone, map_id=tmap.map_id)),
+        def loc_publish(m):
+            pub.send(dict(m, zone=args.zone, map_id=tmap.map_id))
+            if m.get("kind") == "robot_pose":
+                trk["robot_q"].append(m)                     # 궤적 기록은 본 스레드가 (step_tracks)
+        loc = lz.RobotLocalizer(robots, publish=loc_publish,
                                 log=log, every_s=getattr(args, "localize_every", 1.0))
     extra_at = [0.0]
     kf_at = [0.0]
@@ -237,6 +258,80 @@ def run(args, log=print):
         tmap.set_source_pose(source, T_map_rig, frame="%s/rig" % source, method="floor_plane",
                              provider=prov.name, ts_ms=ts)
         log("바닥 정합: 카메라 높이 %.3f m · 인라이어 %.1f%% · 장 %d" % (d, ratio * 100, n_used))
+        if not reloc_st["done"] and reloc_st["r"] is None:
+            reloc_st["T_level"] = T_map_rig.copy()          # 옛 지도에서 자리를 찾을 때까지는 새 바닥 좌표로 쌓는다
+            try:
+                from ds_resources.twin import reloc as rl
+                kfs = [(k["source"], k["bgr"], k["depth"], k["K"], k["T_rig_cam"], k["T_map_rig"]) for k in pkg.keyframes]
+                reloc_st["r"] = rl.Relocator(kfs, pkg.source_T(source), same_pos_m=0.15)   # 회전만 해도 수평 잡음 ~0.10 m (실험)
+                log("옛 맵에서 카메라 자리 찾는 중 (키프레임 %d)" % len(kfs))
+            except Exception as e:  # noqa: BLE001 — 매칭 모델이 없으면 이어 쓸 수 없다
+                log("카메라 자리를 찾을 수 없다 (%s) — 새 맵으로 시작" % e)
+                reloc_finish({"status": "not_found", "T_map_rig": None, "why": str(e)})
+
+    def reloc_finish(res):
+        """옛 맵 안 자리가 정해졌다 — same: 옛 자세 · 배경 층 · 물체까지, moved: 새 자세 + 배경 지도만, not_found: 새 맵"""
+        nonlocal T_map_rig
+        reloc_st["done"], reloc_st["status"] = True, res["status"]
+        if res["status"] in ("same", "moved"):
+            T_map_rig = np.asarray(res["T_map_rig"], np.float64)
+            floor["T_map_rig"] = np.round(T_map_rig, 6).tolist()
+            floor["resumed"] = {k: res.get(k) for k in ("status", "inliers", "rmse_m", "dpos_m", "dyaw_deg")}
+            tmap.set_source_pose(source, T_map_rig, frame="%s/rig" % source, method="resume_" + res["status"],
+                                 provider=prov.name)
+            n = pkg.restore(tmap, base=True)                 # 옛 배경은 고정 바탕 (clear 뒤에도 남는다)
+            extra = ""
+            if res["status"] == "same":
+                nl = persist.restore_layers(prov, pkg, source)
+                if scene is not None and pkg.objects:
+                    try:
+                        scene.load_state(pkg.objects, time.time())
+                    except Exception as e:  # noqa: BLE001
+                        log("장면 물체 되살리기 실패: %s" % e)
+                extra = " · 배경 층 %d 시야" % nl
+            prov.T_map_rig = None                            # 장면 물체 좌표도 새 자세로 (step_scene 이 다시 잡는다)
+            kf_at[0] = 0.0
+            log("이어 쓰기: 카메라 %s (위치 차 %s m · 방향 차 %s° · 인라이어 %s) — 옛 배경 복셀 %d%s" % (
+                "그대로" if res["status"] == "same" else "옮겨짐", res.get("dpos_m"), res.get("dyaw_deg"),
+                res.get("inliers"), n, extra))
+        else:
+            tmap.map_id = "%s-%s" % (args.zone, __import__("uuid").uuid4().hex[:8])
+            log("이어 쓰기 실패: 옛 맵에서 자리를 못 찾음 (%s) — 새 맵 %s 로 시작" % (res.get("why"), tmap.map_id))
+
+    def step_reloc(frame):
+        r = reloc_st["r"]
+        if reloc_st["done"] or r is None or time.time() - reloc_st["at"] < 1.0:
+            return
+        reloc_st["at"] = time.time()
+        try:
+            from ds_resources.twin import localize as lz
+            res = r.add(lz.views_of(prov, frame), reloc_st["T_level"])
+        except Exception as e:  # noqa: BLE001
+            res = {"status": "not_found", "T_map_rig": None, "why": str(e)}
+        if res is not None:
+            reloc_finish(res)
+
+    def save_map(final=False):
+        if not getattr(args, "save_map", True) or not reloc_st["done"] or T_map_rig is None:
+            return None                                      # 자리를 찾기 전에는 옛 맵을 덮어쓰지 않는다
+        ckpt.mark(time.time())
+        if flow is not None:
+            flow.poll()                                      # 그 사이 들어온 확정 · 거절 명령
+        origins = [T_map_rig[:2, 3]] + [ex.T[:2, 3] for ex in extras if getattr(ex, "T", None) is not None]
+        if loc is not None:                                  # 로봇이 지나간 자리도 시점 (광선 빈곳)
+            for tr in list(getattr(loc, "trails", {}).values()):
+                origins += [p[:2] for p in list(tr)[::5]]
+        mid, cov, nvox = tmap.map_id, last_cov[0], int(tmap.count())
+
+        def on_saved(man, grid, layers):
+            if flow is not None:
+                flow.on_saved(mid, grid=grid, layers=layers, coverage=cov, voxels=nvox)
+        return persist.save_now(mapstore.work_dir(maps_root, args.zone, tmap.map_id), tmap=tmap, source=source,
+                                prov=prov, T_map_rig=T_map_rig, floor=floor, extras=extras, frame=cur_frame[0],
+                                scene=scene, coverage=last_cov[0], log=log, background=not final,
+                                origins=origins, on_saved=on_saved,
+                                stats={"frames": n_frames, "final": final, "resumed_from": getattr(pkg, "path", None),
+                                       "resume_status": reloc_st["status"]})
 
     def refresh_keyframes(frame):
         """로봇 위치 특정용 지도 키프레임을 가끔 새로 만든다 (지도 쪽 장이 바뀌므로)"""
@@ -266,6 +361,48 @@ def run(args, log=print):
     if getattr(prov, "cfg", {}).get("layers") and getattr(args, "scene_objects", True):
         from ds_resources.twin.scene_objects import SceneObjects
         scene = SceneObjects()
+    cards = None                     # 사건 카드 (events.py) — 맵 폴더 events.jsonl · events/ , Redis twin_events:<zone>
+    if scene is not None and getattr(args, "save_map", True) and getattr(args, "event_cards", True):
+        from ds_resources.twin.events import EventCards
+        cards = EventCards(mapstore.map_dir(maps_root, args.zone, tmap.map_id), args.zone, tmap.map_id, source,
+                           redis=pub.r, log=log)
+
+    # ---- 사람 · 로봇 궤적 (tracks.py) — 익명, 사람 궤적 파일은 30일 뒤 삭제, 통계는 남김
+    def track_err(src, xy):
+        """주 소스의 예상 수평 위치 오차 (사각지대 오차 모델과 같은 식)"""
+        if src != source or T_map_rig is None:
+            return None
+        from ds_resources.twin import viewer_coverage as vc
+        d = float(np.hypot(xy[0] - T_map_rig[0, 3], xy[1] - T_map_rig[1, 3]))
+        return round(vc.err_pano(d, float(T_map_rig[2, 3])) if "360" in str(prov.name) else vc.err_depth_sensor(d), 3)
+
+    def tracks_feeds():
+        if not getattr(args, "save_map", True) or not getattr(args, "tracks", True) or not reloc_st["done"] \
+                or T_map_rig is None:
+            return None                                      # 자리를 정하기 전에는 어느 맵 폴더인지 모른다
+        if trk["rec"] is None or trk["map_id"] != tmap.map_id:
+            from ds_resources.twin import tracks as tk
+            if trk["rec"] is not None:
+                trk["rec"].close()
+            trk["rec"] = tk.TrackRecorder(mapstore.map_dir(maps_root, args.zone, tmap.map_id), log=log)
+            trk["feeds"], trk["map_id"] = tk.Feeds(trk["rec"], err_of=track_err), tmap.map_id
+        return trk["feeds"]
+
+    def step_tracks():
+        f = tracks_feeds()
+        if f is None:
+            return
+        try:
+            while trk["robot_q"]:
+                f.robot_pose(trk["robot_q"].popleft())
+            if time.time() - trk["stats_at"] >= getattr(args, "track_stats_every", 300.0):
+                trk["stats_at"] = time.time()
+                from ds_resources.twin import tracks as tk
+                if hasattr(tk, "stats_message"):           # twin_stream kind "track_stats" — 5 분에 한 번 (구독자 보호)
+                    trk["rec"]._save_stats()
+                    pub.send(tk.stats_message(trk["rec"].stats, args.zone, tmap.map_id, max_cells=800))   # 약 30 KB
+        except Exception as e:  # noqa: BLE001 — 궤적 문제로 지도가 멈추지 않게
+            log("궤적 기록 실패: %s" % e)
 
     def step_scene(frame):
         if scene is None or T_map_rig is None:
@@ -293,6 +430,21 @@ def run(args, log=print):
             prov.block_cells = np.array(sorted(scene.mobile_cells()), np.int64)
             scene_state["changes"] += ev
             scene_state["dyn"] = (dP, dC)
+            f = tracks_feeds()
+            if f is not None:
+                try:
+                    f.scene(scene, source)
+                except Exception as ex:  # noqa: BLE001
+                    log("궤적 기록 실패 (장면): %s" % ex)
+            if cards is not None and reloc_st["done"]:
+                try:
+                    if cards.map_id != tmap.map_id:      # 이어 쓰기 실패로 새 맵이 됐다 — 그 폴더로
+                        cards.map_id = tmap.map_id
+                        cards.map_dir = mapstore.map_dir(maps_root, args.zone, tmap.map_id)
+                        cards.n = cards._last_number()
+                    cards.handle(ev, prov, T_map_rig, frame.get("ts_ms") or time.time() * 1000, scene=scene)
+                except Exception as ex:  # noqa: BLE001 — 사건 카드 문제로 지도가 멈추지 않게
+                    log("사건 카드 실패: %s" % ex)
             for e in ev:
                 if e["type"] in ("이동 시작", "옮겨짐", "이동 물체로"):
                     log("장면: %s #%d %s%s" % (e["type"], e["id"], e["xy"], (" ← %s" % e["frm"]) if e.get("frm") else ""))
@@ -409,7 +561,8 @@ def run(args, log=print):
         log("지도 위 탐지 이름: %s" % ", ".join(sorted(cams)))
 
     zones_cfg = load_zones(getattr(args, "zones", None), log=log)
-    hud_at, cov_at = [time.time()], [time.time()]          # 첫 상태판도 한 간격 뒤 (지도 메시지가 먼저)
+    hud_at, cov_at = [time.time()], [time.time()]
+    last_cov = [None]          # 첫 상태판도 한 간격 뒤 (지도 메시지가 먼저)
 
     def hud_sources():
         out = [source] + [ex.name for ex in extras]
@@ -484,16 +637,22 @@ def run(args, log=print):
                                        src_names=list(getattr(tmap, "_srcs", [])))
                 if msg:
                     pub.send(msg)
+                    last_cov[0] = msg
             except Exception as e:  # noqa: BLE001
                 log("바닥 칸 실패: %s" % e)
 
     for frame in frames:
         if stop["v"]:
             break
+        if T_map_rig is not None and ckpt.due(time.time()):
+            save_map()
         if labeler is not None and time.time() - lab_at[0] >= args.labels_every:
             lab_at[0] = time.time()
             try:
                 labeler.step()
+                f = tracks_feeds()
+                if f is not None:
+                    f.labeler(labeler)
             except Exception as e:  # noqa: BLE001 — 이름 표시는 지도를 막지 않는다
                 log("탐지 이름 실패: %s" % e)
             if zones_cfg and getattr(labeler, "last", None):     # 첫 step 전(last None)은 건너뛴다
@@ -503,6 +662,7 @@ def run(args, log=print):
                 except Exception as e:  # noqa: BLE001
                     log("구역 경보 실패: %s" % e)
         step_side()
+        step_tracks()
         t0 = time.time()
         if fuser is None and fusion != "none":
             if frame.get("depth_m") is None:                # 깊이 없는 provider — 예전 방식
@@ -514,6 +674,9 @@ def run(args, log=print):
         if fuser is not None:
             fuser.add(frame["depth_m"])
             last_frame = frame
+            cur_frame[0] = frame
+            if T_map_rig is not None:
+                step_reloc(frame)
             n_frames += 1
             now = time.time()
             if (T_map_rig is None and fuser.n >= args.floor_frames) or \
@@ -528,6 +691,9 @@ def run(args, log=print):
                 time.sleep(max(0.0, gap - (time.time() - t0)))
             continue
         parts = prov.points(frame)
+        cur_frame[0] = frame
+        if T_map_rig is not None:
+            step_reloc(frame)
         step_scene(frame)
         rebuilt = False
         if win:
@@ -586,6 +752,13 @@ def run(args, log=print):
         if T_map_rig is not None:
             publish("snapshot")
 
+    if T_map_rig is not None and not reloc_st["done"]:
+        log("이어 쓰기: 끝날 때까지 옛 맵에서 자리를 정하지 못함 — 옛 맵은 그대로 두고 새 맵으로 저장")
+        reloc_finish({"status": "not_found", "T_map_rig": None, "why": "장이 모자람"})
+    saved = save_map(final=True)
+    if trk["rec"] is not None:
+        step_tracks()
+        trk["rec"].close()
     if loc is not None:
         loc.close()
     for ex in extras:
@@ -593,6 +766,9 @@ def run(args, log=print):
     st = tmap.stats()
     wall = time.time() - t_start
     summary = {"provider": prov.name, "source": source, "zone": args.zone, "map_id": tmap.map_id,
+               "map_package": mapstore.work_dir(maps_root, args.zone, tmap.map_id) if saved else None,
+               "completeness": dict(flow.brief(flow.last), stats=flow.stats) if flow is not None and flow.last else None,
+               "resume": reloc_st["status"],
                "input": args.replay or args.source, "frames": n_frames, "voxels": st["voxels"],
                "voxels_seen": st["voxels_seen"], "blocks": st["blocks"], "voxel_m": args.voxel,
                "min_hits": tmap.min_hits, "points_in": st["points_in"], "fusion": fusion,
@@ -604,6 +780,8 @@ def run(args, log=print):
                "wall_s": round(wall, 2), "floor": floor, "voxel_growth": growth[::max(1, len(growth) // 30)] + growth[-1:],
                "redis": {"stream": stream_key(args.zone), "messages": pub.sent, "bytes": pub.bytes} if pub.r else None,
                "localize": loc.stats if loc is not None else None,
+               "event_cards": dict(cards.stats) if cards is not None else None,
+               "tracks": dict(trk["rec"].counts, run=trk["rec"].run) if trk["rec"] is not None else None,
                "extra_cameras": {ex.name: {"placed": ex.T is not None, "method": ex.method,
                                            "T_map_rig": np.round(ex.T, 5).tolist() if ex.T is not None else None}
                                  for ex in extras}}
@@ -701,6 +879,19 @@ def build_parser():
     r.add_argument("--fps", type=float, default=5.0, help="replay 속도 · live 당김 속도 (0 = 최대)")
     r.add_argument("--viewer", choices=["rerun", "none"], default="none", help="rerun: 3D 창을 따로 띄운다")
     r.add_argument("--out", help="map.ply · summary.json 을 쓸 폴더")
+    r.add_argument("--maps-dir", default=None, help="맵 묶음(twin_map/1) 폴더 (기본 <저장소>/maps)")
+    r.add_argument("--checkpoint-every", type=float, default=120.0,
+                   help="맵 묶음 중간 저장 간격(초, 0 = 중간 저장 끔). 끝날 때도 저장한다")
+    r.add_argument("--no-save-map", dest="save_map", action="store_false", help="맵 묶음을 저장하지 않는다")
+    r.add_argument("--resume", nargs="?", const="latest", default=None, metavar="latest|confirmed|판 폴더",
+                   help="저장된 맵을 이어 쓴다 (값 없이 = 이 구역의 가장 최근 맵, confirmed = 사람이 확정한 마지막 판). "
+                        "카메라가 옮겨졌으면 다시 찾아 놓는다")
+    r.add_argument("--no-tracks", dest="tracks", action="store_false",
+                   help="사람 · 로봇 궤적 기록(맵 폴더 tracks/, 익명 · 사람 궤적 30일 보관)을 끈다")
+    r.add_argument("--track-stats-every", type=float, default=300.0,
+                   help="궤적 통계(twin_stream kind track_stats)를 내는 간격 초 (기본 300)")
+    r.add_argument("--no-map-proposals", dest="map_proposals", action="store_false",
+                   help="저장 때 완성도 · 확정 제안 (map_proposal) · 확정 명령 (twin_map_cmd) 을 끈다")
     r.add_argument("--voxel", type=float, default=0.025)
     r.add_argument("--fusion", choices=["auto", "median", "ema", "none"], default="auto",
                    help="고정 카메라 시간 융합: auto = 녹화본 median · 실시간 ema, none = 장마다 점을 쌓는 예전 방식")
@@ -713,6 +904,8 @@ def build_parser():
     r.add_argument("--localize-every", type=float, default=1.0, help="로봇 위치 특정 간격(초)")
     r.add_argument("--no-scene-objects", dest="scene_objects", action="store_false",
                    help="장면 물체(움직임 층 · 이동 이력 · 사건 kind objects)를 끈다")
+    r.add_argument("--no-event-cards", dest="event_cards", action="store_false",
+                   help="변화 사건 카드(전/지금 사진 · events.jsonl · Redis twin_events)를 만들지 않는다")
     r.add_argument("--no-mask-people", dest="mask_people", action="store_false",
                    help="360 사람 분할(CPU)을 쓰지 않는다 — 기본은 사람 화소를 배경으로 올리지 않게 막는다 (layers 끔이면 뺀다)")
     r.add_argument("--no-robot-points", dest="robot_points", action="store_false",
