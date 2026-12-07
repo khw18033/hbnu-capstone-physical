@@ -376,6 +376,12 @@ of the repository (one folder per date and run; not committed).
    node states, logs and view nodes follow.
 3. Press "다시보기 닫기" to leave. It also clears a running mission, so do not use it during a run.
 
+Blind spot runs also record the twin summary map (grid, robot position,
+people, planned route) over time. In replay, the time bar and play button
+(1, 5, 20, 60x) on the twin summary map show the map and the path travelled at
+that time; clicking a time under "When this node ran" in node details moves the
+map there.
+
 Nothing is sent to devices during replay. With a history server address in
 the band at the top of the history view, runs are stored on the server and
 runs from other PCs are listed.
@@ -451,7 +457,7 @@ npm run scan:mock        # fake scan desk
 npm run twin:mock -- --person stand   # fake digital twin map (Redis 6390, a person stands on the route)
 ```
 
-Checks: `npm run typecheck`, `npm run build` and 141 `npm run verify:*`
+Checks: `npm run typecheck`, `npm run build` and 142 `npm run verify:*`
 scripts (listed in `viz-debugger/package.json`). Most of them include a
 negative control that must fail when the check is disabled.
 
