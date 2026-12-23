@@ -131,10 +131,20 @@ def test_needed_trained_target_and_reid():
     need, trained = fm.needed(["targeted"], {"models": {"targeted": {"targets": ["demo_box"]}},
                                              "features": {"reid": True}}, {})
     assert {"trained", "reid"} <= need
-    assert [n for n, _ in trained] == ["demo_box", "demo_box"]
-    assert any(str(p).endswith(".pt") for _, p in trained)
+    assert [n for n, _, _ in trained] == ["demo_box", "demo_box"]
+    assert any(str(p).endswith(".pt") for _, p, _ in trained)
+    assert all(s and s["url"].startswith("https://") and len(s["sha256"]) == 64 for _, _, s in trained)
     need, _ = fm.needed(["targeted"], {"models": {"targeted": {"targets": ["demo_door"]}}}, {})
     assert "grounding_dino" in need                       # demo_door 는 GDINO 근거를 선언했다
+
+
+def test_trained_items_url_or_manual(tmp_path):
+    src = {"url": "https://example.invalid/w.pt", "sha256": "0" * 64}
+    its = fm.trained_items([("a", "models/a/w.pt", src), ("b", "models/b/w.pt", None)], home=tmp_path, dest=tmp_path / "m")
+    assert [i["kind"] for i in its] == ["url", "manual"]
+    assert its[0]["url"] == src["url"] and its[0]["sha256"] == src["sha256"]
+    assert its[0]["dest"] == tmp_path / "m" / "a" / "w.pt"
+    assert fm.check_item(its[0])[0] == "missing"
 
 
 # ---------------------------------------------------------------- 검사 (--check)

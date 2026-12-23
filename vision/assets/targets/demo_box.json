@@ -12,6 +12,17 @@
     "run": "yolov8n_graybox_v9",
     "weight": "models/demo_box/yolov8n_graybox_v9.pt",
     "fit": "models/demo_box/distance_fit_gt_yolov8n_graybox_v9.json",
+    "source": {
+      "weight": {
+        "url": "https://media.githubusercontent.com/media/khw18033/physical-midterm-demo/ab1c4fd5bdc3228ab35ce9b6e3c55c3a7261c758/gray_box_train/runs/yolov8n_graybox_v9/weights/best.pt",
+        "sha256": "5f6062e067015de0efc6e47161ebcaa4e78f617d39cb8631a6892a10e48cce07"
+      },
+      "fit": {
+        "url": "https://raw.githubusercontent.com/khw18033/physical-midterm-demo/ab1c4fd5bdc3228ab35ce9b6e3c55c3a7261c758/gray_box_train/distance_fit_gt_yolov8n_graybox_v9.json",
+        "sha256": "6d6a50f0be3f0f3c1fb2692e79e41d513279ab80946ea8a4d714a27e2aab79b5"
+      }
+    },
+    "_source": "Box_Detection(khw18033/physical-midterm-demo, ai-detection) 커밋 ab1c4fd 에 고정 — tools/fetch_models.py 가 받고 sha256 으로 검증",
     "source_class": "gray box",
     "conf": 0.25,
     "candidate_conf": 0.05,

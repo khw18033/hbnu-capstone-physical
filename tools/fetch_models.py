@@ -20,6 +20,9 @@ source 항목 하나는 아래 넷 중 하나다 (path 는 DS_HOME 기준. model
   {path, repo, commit}                           git 저장소를 그 커밋으로 (external/…)
   {path, manual, sha256?}                        받을 곳이 없다 (직접 학습 · 손본 파일). 안내만 하고, 해시가 있으면 검증
 
+대상별 학습 가중치(vision/assets/targets/<대상>.json trained.weight · fit)는 trained.source.<weight|fit> = {url, sha256}
+이 있으면 그 URL 에서 받고, 없으면 안내만 한다.
+
 manifest = sha256( 정렬된 "상대경로\\t파일sha256\\n" 줄들 ) — include 에 적은 파일만 센다.
 
 판정: ok · missing · mismatch · manual(없음) · unverified(해시 칸 없음) · failed(받기 실패) · info(안내만). 받기는 없는 것 · 틀린 것만 받는다.
@@ -231,7 +234,8 @@ def needed(options=(), profile=None, cfg=None):
         for t in (r["targeted"] or {}).get("targets", []):
             if t.get("detector") == "trained":
                 tr = t.get("trained") or {}
-                trained += [(t["name"], tr[k]) for k in ("weight", "fit") if tr.get(k)]
+                src = tr.get("source") or {}
+                trained += [(t["name"], tr[k], src.get(k)) for k in ("weight", "fit") if tr.get(k)]
         if (r.get("features") or {}).get("reid"):
             need.add("reid")
     return need, trained
@@ -277,6 +281,22 @@ def items_for(models, home=None, dest=None, hf_cache=None):
             seen.add(key)
             out.append(it)
     out.sort(key=lambda i: i["kind"] != "git")
+    return out
+
+
+def trained_items(trained, home=None, dest=None):
+    """needed() 의 대상 학습 가중치 [(대상, 경로, source)] → 받을 항목. 경로는 대상 파일(trained.weight · fit)이,
+    받을 곳은 trained.source.<weight|fit> = {url, sha256} 이 갖는다. source 가 없으면 안내만(직접 넣는다)."""
+    out = []
+    for name, path, src in trained:
+        d = resolve_path(path, home, dest)
+        it = {"model": "trained:" + name, "dest": d, "where": str(d), "sha256": None,
+              "manual": "대상 %s 의 학습 가중치 (vision/assets/targets/%s.json trained)" % (name, name)}
+        if src and src.get("url"):
+            it.update(kind="url", url=src["url"], sha256=src.get("sha256"))
+        else:
+            it["kind"] = "manual"
+        out.append(it)
     return out
 
 
@@ -554,10 +574,7 @@ def main(argv=None):
         ap.error("--all · --models · --profile 중 하나를 준다")
     log = (lambda *x: print(*x, file=sys.stderr)) if a.json else print
     items = items_for(models, dest=a.dest, hf_cache=a.hf_cache)
-    for name, path in trained:                      # 대상별 학습 가중치 — 대상 파일이 경로를 갖는다
-        items.append({"model": "trained:" + name, "kind": "manual", "dest": resolve_path(path, dest=a.dest),
-                      "where": str(resolve_path(path, dest=a.dest)), "sha256": None,
-                      "manual": "대상 %s 의 학습 가중치 (vision/assets/targets/%s.json trained)" % (name, name)})
+    items += trained_items(trained, dest=a.dest)
     rows, code = run(items, not a.check, log)
     if a.json:
         print(json.dumps({"ok": code == 0, "models": sorted(models), "items": rows}, ensure_ascii=False, indent=1))

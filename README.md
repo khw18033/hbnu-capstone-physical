@@ -492,6 +492,13 @@ the original distributor:
     mem_mb: 284
 ```
 
+A detector trained for one target keeps its paths in the target file
+(`vision/assets/targets/<target>.json`, `trained.weight` and `trained.fit`).
+Add `trained.source` with a `url` and `sha256` for each, pinned to a commit,
+and `fetch_models.py` downloads them too. The demo box detector
+([`demo_box.json`](vision/assets/targets/demo_box.json)) is fetched this way
+from the Box_Detection repository.
+
 #### External feature packs
 
 Copy [`extensions/_template/`](extensions/_template/) to `extensions/<id>/`

@@ -1358,7 +1358,7 @@ models:
     device: gpu
     packages: [ultralytics]
     source:
-    - {manual: "대상별 학습 가중치 — 경로는 대상 파일(vision/assets/targets/<대상>.json trained.weight · fit)이 가진다"}
+    - {manual: "대상별 학습 가중치 — 경로는 대상 파일(vision/assets/targets/<대상>.json trained.weight · fit)이 가진다. trained.source 에 url · sha256 이 있으면 tools/fetch_models.py 가 받는다"}
   reid:
     note: LightGlue + SuperPoint, CLIP — 객체 재식별
     files: [models/lightglue_superpoint/model.safetensors,
