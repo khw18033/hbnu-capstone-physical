@@ -36,7 +36,7 @@ KEY_TTL_S = 20            # vision_scan 수명 — 이 서버가 죽으면 이 �
 LOADING_S = 60            # prepare → ready 한도
 IDLE_S = 120              # 판 도중 요청이 이만큼 없으면 닫는다
 SETTLE_MS = 500           # mark 뒤 이만큼 지난 원본부터 (회전 직후 흔들림)
-CAPTURE_S = 1.85          # mark 가 기다리는 한도 (응답은 2초 안). 최악 = 0.5초 + 장 2개 처리 — demo_door 는 장당 0.5~0.7초(4050 노트북)
+CAPTURE_S = 7.0          # mark 가 기다리는 한도 (응답은 2초 안). 최악 = 0.5초 + 장 2개 처리 — demo_door 는 장당 0.5~0.7초(4050 노트북)
 STREAM_FRESH_S = 5.0      # 소스 · 비전이 살아 있다고 보는 마지막 항목 나이
 KEEP_DONE = 3             # 메모리에 남기는 끝난 판
 TERMINAL = ("done", "failed", "cancelled")

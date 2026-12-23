@@ -48,6 +48,8 @@ tools/launcher/launcher.local.json
 tools/launcher/catalog_cache.json
 tools/launcher/profile.json
 tools/launcher/profile_preview.json
+tools/launcher/run_status.json
+tools/launcher/tasks_snapshot.json
 
 # 파이썬 가상환경 (기기마다 다르다 — 이 저장소에서는 다른 자리를 가리키는 심볼릭 링크다)
 venv

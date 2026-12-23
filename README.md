@@ -586,6 +586,16 @@ with `python -m ds_resources.twin.mapconfirm confirm --zone <zone> --by <name>`
 or from a web page through the Redis stream `twin_map_cmd:<zone>`.
 `--resume confirmed` starts from the last confirmed version.
 
+Several saved maps of one zone can be joined into one map offline
+([`merge.py`](ds_resources/twin/merge.py)):
+`python -m ds_resources.twin.merge --zone <zone> --maps A B C [--base A]`.
+Maps are paired by keyframe feature matching (LightGlue, optional) and only
+scale, heading and floor position are solved, since every map has its floor
+at z=0. Pairs that do not agree both ways are left out. Background points seen
+by at least two maps (or by the newest one) are kept, and the occupancy grid
+is built again. The result is a new map folder with a proposal, so a person
+still confirms it; the input maps are not changed.
+
 Changes such as moved furniture become event cards
 ([`events.py`](ds_resources/twin/events.py)): a before and now photo pair and
 the numbers behind the decision (depth change, distance moved, area) in the
@@ -688,6 +698,13 @@ depth). The right image above locates stored frames of a robot camera on the sam
 camera height above the floor) and adds its detection names (purple: RoboMaster EP).*
 
 <a href="docs/assets/readme-twin-realsense-top.jpg"><img src="docs/assets/readme-twin-realsense-top.jpg" width="98%"></a>
+
+*Four saved maps of one room (360 camera and RealSense, recorded on different runs) joined into one map
+offline: 330,393 background cells remain after keeping only the 15 cm cells seen by at least two maps or by
+the newest one. Left: top view, right: oblique view. Grid 1 m.*
+
+<a href="docs/assets/readme-twin-merge-top.jpg"><img src="docs/assets/readme-twin-merge-top.jpg" width="49%"></a>
+<a href="docs/assets/readme-twin-merge-oblique.jpg"><img src="docs/assets/readme-twin-merge-oblique.jpg" width="49%"></a>
 
 #### Path suggestion
 
